@@ -22,6 +22,7 @@
     etag_response_recorded/1,
     not_modified_test/1,
     etag_updated_on_modified/1,
+    etag_cleared_on_modified_without_etag/1,
     error_status_returned/1,
     invalid_uri_test/1,
     no_server_uri_test/1,
@@ -49,6 +50,7 @@ all() ->
         etag_response_recorded,
         not_modified_test,
         etag_updated_on_modified,
+        etag_cleared_on_modified_without_etag,
         error_status_returned,
         invalid_uri_test,
         no_server_uri_test,
@@ -132,7 +134,7 @@ none_match_is_set_with_state(_Config) ->
     BaseState = ldclient_update_requestor_httpc:init(default, "sdk-key"),
     bookish_spork:stub_request([200, #{}, <<>>]),
     State = BaseState#{etag_state => #{?MOCK_URI => "etagval"}},
-    {{ok, <<>>}, State} = ldclient_update_requestor_httpc:all(?MOCK_URI, State),
+    {{ok, <<>>}, _} = ldclient_update_requestor_httpc:all(?MOCK_URI, State),
     {ok, Request} = bookish_spork:capture_request(),
     "etagval" = bookish_spork_request:header(Request, "if-none-match").
 
@@ -152,6 +154,25 @@ etag_updated_on_modified(_Config) ->
     State = BaseState#{etag_state => #{?MOCK_URI => "etagval"}},
     {{ok, <<>>}, UpdatedState} = ldclient_update_requestor_httpc:all(?MOCK_URI, State),
     #{etag_state := #{?MOCK_URI := "etagval2"}} = UpdatedState.
+
+%% A 200 response without an ETag replaces the payload of the previous ETag.
+%% The SDK must not send the previous ETag on the next request.
+%% Otherwise the server can answer 304 for out-of-date data.
+etag_cleared_on_modified_without_etag(_Config) ->
+    State0 = ldclient_update_requestor_httpc:init(default, "sdk-key"),
+    bookish_spork:stub_request([200, #{<<"etag">> => <<"etagval">>}, <<"a">>]),
+    {{ok, <<"a">>}, State1} = ldclient_update_requestor_httpc:all(?MOCK_URI, State0),
+    {ok, _} = bookish_spork:capture_request(),
+    bookish_spork:stub_request([200, #{}, <<"b">>]),
+    {{ok, <<"b">>}, State2} = ldclient_update_requestor_httpc:all(?MOCK_URI, State1),
+    {ok, Req2} = bookish_spork:capture_request(),
+    "etagval" = bookish_spork_request:header(Req2, "if-none-match"),
+    #{etag_state := EtagState} = State2,
+    false = maps:is_key(?MOCK_URI, EtagState),
+    bookish_spork:stub_request([200, #{<<"etag">> => <<"etagval">>}, <<"a">>]),
+    {{ok, <<"a">>}, _} = ldclient_update_requestor_httpc:all(?MOCK_URI, State2),
+    {ok, Req3} = bookish_spork:capture_request(),
+    nil = bookish_spork_request:header(Req3, "if-none-match").
 
 error_status_returned(_Config) ->
     State = ldclient_update_requestor_httpc:init(default, "sdk-key"),
