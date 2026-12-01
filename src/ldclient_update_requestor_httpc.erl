@@ -60,10 +60,13 @@ all(Uri, State) ->
                     case decode_body(FoldedHeaders, Body) of
                         {error, _} = Error -> {Error, State};
                         {ok, DecodedBody} ->
-                            case proplists:lookup("etag", FoldedHeaders) of
-                                none -> {{ok, DecodedBody}, State};
-                                {_, ETag} -> {{ok, DecodedBody}, State#{etag_state => EtagState#{Uri => ETag}}}
-                            end
+                            %% Store the ETag of the accepted response.
+                            %% Remove the previous ETag if the response has no ETag.
+                            NewEtagState = case proplists:lookup("etag", FoldedHeaders) of
+                                none -> maps:remove(Uri, EtagState);
+                                {_, ETag} -> EtagState#{Uri => ETag}
+                            end,
+                            {{ok, DecodedBody}, State#{etag_state => NewEtagState}}
                     end;
                 StatusCode < 400 -> {{ok, Body}, State};
                 true -> {{error, bad_status_error(StatusLine)}, State}
