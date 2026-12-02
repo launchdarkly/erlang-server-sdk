@@ -2,11 +2,11 @@ name: Build and Test
 
 on:
   push:
-    branches: [main]
+    branches: [3.x]
     paths-ignore:
       - '**.md' #Do not need to run CI for markdown changes.
   pull_request:
-    branches: [main]
+    branches: [3.x]
     paths-ignore:
       - '**.md'
   workflow_dispatch:
