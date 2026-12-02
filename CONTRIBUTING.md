@@ -10,6 +10,8 @@ The LaunchDarkly SDK team monitors the [issue tracker](https://github.com/launch
 
 We encourage pull requests and other contributions from the community. Before submitting pull requests, ensure that all temporary or unintended code is removed. Don't worry about adding reviewers to the pull request; the LaunchDarkly SDK team will add themselves. The SDK team will acknowledge all pull requests within two business days.
 
+The `main` branch holds development of version 4 of the SDK and publishes 4.x pre-releases. The `3.x` branch holds the 3.x release line. Open pull requests for 3.x fixes against the `3.x` branch.
+
 ## Build instructions
 
 ### Prerequisites

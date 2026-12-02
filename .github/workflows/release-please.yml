@@ -46,3 +46,7 @@ jobs:
 
       - uses: ./.github/actions/publish-docs
         if: ${{ steps.release.outputs.releases_created == 'true' }}
+        with:
+          # A pre-release version contains a hyphen, such as 4.0.0-alpha.1.
+          # Pre-releases do not replace the GitHub Pages documentation for the stable release.
+          publish_github_pages: ${{ !contains(steps.release.outputs.version, '-') }}
