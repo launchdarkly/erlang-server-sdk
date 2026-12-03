@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.13.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.0...v3.13.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* Prevent polling from keeping a stale ETag after a response without one ([#228](https://github.com/launchdarkly/erlang-server-sdk/issues/228)) ([5e03a58](https://github.com/launchdarkly/erlang-server-sdk/commit/5e03a58021145c0053403892cd3664e75576143a))
+
 ## [3.13.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.12.2...v3.13.0) (2026-11-20)
 
 
