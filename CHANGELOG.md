@@ -2,6 +2,17 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [4.0.0-alpha.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.1...v4.0.0-alpha.1) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* Migrate from error_logger to OTP logger module ([#173](https://github.com/launchdarkly/erlang-server-sdk/issues/173))
+
+### Features
+
+* Migrate from error_logger to OTP logger module ([#173](https://github.com/launchdarkly/erlang-server-sdk/issues/173)) ([066c2f4](https://github.com/launchdarkly/erlang-server-sdk/commit/066c2f481c1ebd46cdeb39db4674091329916fbb))
+
 ## [3.13.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.0...v3.13.1) (2026-12-01)
 
 
