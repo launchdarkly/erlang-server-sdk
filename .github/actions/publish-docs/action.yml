@@ -5,12 +5,17 @@ inputs:
   github_token:
     description: 'The github token to use for committing'
     required: true
+  publish_github_pages:
+    description: 'If true, replace the GitHub Pages documentation with this build. If false, publish only to hex.pm.'
+    required: false
+    default: 'true'
 
 runs:
   using: composite
   steps:
     - uses: launchdarkly/gh-actions/actions/publish-pages@publish-pages/v1
       name: 'Publish to Github pages'
+      if: ${{ inputs.publish_github_pages == 'true' }}
       with:
         docs_path: doc
         github_token: ${{ inputs.github_token }}
