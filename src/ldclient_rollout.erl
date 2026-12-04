@@ -6,6 +6,8 @@
 
 -module(ldclient_rollout).
 
+-include_lib("kernel/include/logger.hrl").
+
 %% API
 -export([new/1]).
 -export([bucket_context/6]).
@@ -64,7 +66,7 @@ parse_rollout_kind(<<"experiment">>) -> experiment;
 parse_rollout_kind(<<"rollout">>) -> rollout;
 parse_rollout_kind(Kind) ->
     %% If we are not familiar with this kind, then log it and default to rollout.
-    error_logger:warning_msg("Unrecognized rollout type: ~p", [Kind]),
+    ?LOG_WARNING("Unrecognized rollout type: ~p", [Kind], #{domain => [ldclient]}),
     rollout.
 
 -spec rollout_context(
