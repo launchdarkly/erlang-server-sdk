@@ -128,8 +128,18 @@ poll(#{ feature_store := FeatureStore,
         storage_tag := Tag } = State) ->
     {Result, NewRequestorState} = Requestor:all(Uri, RequestorState),
     ok = process_response(Result, FeatureStore, Tag, Uri),
-    true = ldclient_update_processor_state:set_initialized_state(Tag, true),
+    ok = set_initialized_after_success(Result, Tag),
     State#{requestor_state := NewRequestorState}.
+
+%% Set the client to initialized only after a successful poll. A successful
+%% poll gets flag data or a not-modified response. A failed poll does not
+%% change the initialized state.
+-spec set_initialized_after_success(ldclient_update_requestor:response(), atom()) -> ok.
+set_initialized_after_success({ok, _}, Tag) ->
+    true = ldclient_update_processor_state:set_initialized_state(Tag, true),
+    ok;
+set_initialized_after_success({error, _}, _Tag) ->
+    ok.
 
 -spec process_response(ldclient_update_requestor:response(), atom(), atom(), string()) -> ok.
 process_response({error, {bad_status, 401, _Reason}}, _, _, Uri) ->
@@ -143,6 +153,12 @@ process_response({error, {bad_status, StatusCode, Reason}}, _, _, Uri) when Stat
     ok;
 process_response({error, network_error}, _, _, Uri) ->
     logger:warning("Failed to connect to update server at: ~p", [Uri], #{domain => [ldclient]}),
+    ok;
+process_response({error, {decompress_error, Reason}}, _, _, Uri) ->
+    logger:warning("Failed to decompress the polling response from URL ~p: ~p.", [Uri, Reason], #{domain => [ldclient]}),
+    ok;
+process_response({error, {unsupported_encoding, Encoding}}, _, _, Uri) ->
+    logger:error("Unsupported content encoding ~p in the polling response from URL ~p.", [Encoding, Uri], #{domain => [ldclient]}),
     ok;
 process_response({ok, not_modified}, _, _, _) -> ok;
 process_response({ok, ResponseBody}, FeatureStore, Tag, _) ->

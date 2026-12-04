@@ -2,6 +2,97 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.13.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.0...v3.13.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* Prevent polling from keeping a stale ETag after a response without one ([#228](https://github.com/launchdarkly/erlang-server-sdk/issues/228)) ([5e03a58](https://github.com/launchdarkly/erlang-server-sdk/commit/5e03a58021145c0053403892cd3664e75576143a))
+
+## [3.13.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.12.2...v3.13.0) (2026-11-20)
+
+
+### Features
+
+* Request and decode gzip-compressed polling responses ([#212](https://github.com/launchdarkly/erlang-server-sdk/issues/212)) ([3d8431c](https://github.com/launchdarkly/erlang-server-sdk/commit/3d8431cc93311f2389f253b7f7f8bbb644eda724))
+
+
+### Bug Fixes
+
+* Ensure daemon mode works correctly with Redis ([#216](https://github.com/launchdarkly/erlang-server-sdk/issues/216)) ([f6eb58d](https://github.com/launchdarkly/erlang-server-sdk/commit/f6eb58d8626197773a351468757371fb29f90483))
+* Make TestData value_for_all return its value when targeting is off ([#210](https://github.com/launchdarkly/erlang-server-sdk/issues/210)) ([baf5cbc](https://github.com/launchdarkly/erlang-server-sdk/commit/baf5cbcbcef00a743ec6939f31467ea35432a563))
+* Record the evaluation of a prerequisite flag that is off ([#218](https://github.com/launchdarkly/erlang-server-sdk/issues/218)) ([b06cd16](https://github.com/launchdarkly/erlang-server-sdk/commit/b06cd16b427e3414f8c07b0395ae3e866fffd3be))
+* Report CLIENT_NOT_READY instead of FLAG_NOT_FOUND before the first successful poll ([#221](https://github.com/launchdarkly/erlang-server-sdk/issues/221)) ([0ca95f6](https://github.com/launchdarkly/erlang-server-sdk/commit/0ca95f671f0aa448b46b227a5a47a0e7bb787999))
+* Restart the stream when a delete event has a version that is not an integer ([#213](https://github.com/launchdarkly/erlang-server-sdk/issues/213)) ([5fbf4e9](https://github.com/launchdarkly/erlang-server-sdk/commit/5fbf4e9f689732cbc701abc5228ca8a91b5a8723))
+* Stop the Redis store from writing a "null" item that other SDKs read as a flag or segment ([#215](https://github.com/launchdarkly/erlang-server-sdk/issues/215)) ([ec6c8ff](https://github.com/launchdarkly/erlang-server-sdk/commit/ec6c8ffd628ffb3c17b3952d44c4f933e811a6ec))
+* Treat null optional properties in flag and segment data as omitted ([#219](https://github.com/launchdarkly/erlang-server-sdk/issues/219)) ([05d8350](https://github.com/launchdarkly/erlang-server-sdk/commit/05d835085d39df31b2ac1452b703dc1bba1d2ff9))
+
+## [3.12.2](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.12.1...v3.12.2) (2026-11-02)
+
+
+### Bug Fixes
+
+* Remove the emSign ECC Root CA - G3 filter from the bundled certifi store, because certifi 2.18.0 no longer includes that root ([787bc28](https://github.com/launchdarkly/erlang-server-sdk/commit/787bc28560bf33c1a296516d124d44e87a424f3d))
+* Require certifi 2.18.0 or later ([787bc28](https://github.com/launchdarkly/erlang-server-sdk/commit/787bc28560bf33c1a296516d124d44e87a424f3d))
+
+## [3.12.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.12.0...v3.12.1) (2026-10-20)
+
+
+### Bug Fixes
+
+* Filter emSign ECC Root CA - G3 out of the bundled certifi store ([#206](https://github.com/launchdarkly/erlang-server-sdk/issues/206)) ([6c5980d](https://github.com/launchdarkly/erlang-server-sdk/commit/6c5980d69b1b15ff6a944ef5bc96d4bb2070e1d3))
+* return the default value for an invalid context without creating analytics events ([#204](https://github.com/launchdarkly/erlang-server-sdk/issues/204)) ([0bc26ea](https://github.com/launchdarkly/erlang-server-sdk/commit/0bc26ea532db89365aa0932bd64002eb400c9b73))
+
+## [3.12.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.11.3...v3.12.0) (2026-10-06)
+
+
+### Features
+
+* add a read timeout to the streaming data source ([#200](https://github.com/launchdarkly/erlang-server-sdk/issues/200)) ([563ae28](https://github.com/launchdarkly/erlang-server-sdk/commit/563ae28422744f5446ee4a7dffc6f8a4dec4cb99))
+
+## [3.11.3](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.11.2...v3.11.3) (2026-09-23)
+
+
+### Bug Fixes
+
+* Log the cached-data evaluation warning only once per client ([#197](https://github.com/launchdarkly/erlang-server-sdk/issues/197)) ([555a2eb](https://github.com/launchdarkly/erlang-server-sdk/commit/555a2eb94b124a3037e7eab8ec524b12f2989a9d))
+
+## [3.11.2](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.11.1...v3.11.2) (2026-07-31)
+
+
+### Bug Fixes
+
+* Close streaming connection promptly when client is closed ([#195](https://github.com/launchdarkly/erlang-server-sdk/issues/195)) ([98eb562](https://github.com/launchdarkly/erlang-server-sdk/commit/98eb562a0d22ab2192de55546ce6fc15de4549c6))
+
+## [3.11.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.11.0...v3.11.1) (2026-07-21)
+
+
+### Bug Fixes
+
+* Redact anonymous context attributes in custom events ([#191](https://github.com/launchdarkly/erlang-server-sdk/issues/191)) ([56d2fb4](https://github.com/launchdarkly/erlang-server-sdk/commit/56d2fb45d09b390c2f4000a964c1d7b5375c8784))
+
+## [3.11.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.10.1...v3.11.0) (2026-06-17)
+
+
+### Features
+
+* Ensure shotgun dependency is at least 1.2.2. ([#189](https://github.com/launchdarkly/erlang-server-sdk/issues/189)) ([b06a5c6](https://github.com/launchdarkly/erlang-server-sdk/commit/b06a5c6ca5948ba5417fc113ae7002ecc971ae8f))
+* Update rebar config, use shotgun ~&gt; 1.2 ([#187](https://github.com/launchdarkly/erlang-server-sdk/issues/187)) ([6c3e626](https://github.com/launchdarkly/erlang-server-sdk/commit/6c3e626fbb14935210e6e8be751e239a095f3d9b))
+
+## [3.10.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.10.0...v3.10.1) (2026-05-28)
+
+
+### Bug Fixes
+
+* Fix apache license format ([#183](https://github.com/launchdarkly/erlang-server-sdk/issues/183)) ([de83758](https://github.com/launchdarkly/erlang-server-sdk/commit/de83758033c19aadfcdb79809eb3129c58d1b01b))
+
+## [3.10.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.9.0...v3.10.0) (2026-05-28)
+
+
+### Features
+
+* add X-LaunchDarkly-Instance-Id header ([#181](https://github.com/launchdarkly/erlang-server-sdk/issues/181)) ([2fbe6cc](https://github.com/launchdarkly/erlang-server-sdk/commit/2fbe6cc9069deda079c33184343cbf82d8a3ce3a))
+
 ## [3.9.0](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.8.1...v3.9.0) (2026-02-09)
 
 

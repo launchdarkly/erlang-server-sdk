@@ -68,9 +68,59 @@ flag_key_for_context(Tag, FlagKey, Context, DefaultValue) ->
     try
         flag_key_for_context(Tag, FlagKey, Context, DefaultValue, get_state(Tag), get_initialization_state(Tag))
     catch _:_ ->
-        Reason = {error, exception},
-        Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
-        {{null, DefaultValue, Reason}, Events}
+        unknown_flag_result(FlagKey, Context, DefaultValue, {error, exception})
+    end.
+
+%% @doc The result of an evaluation that found no usable flag: the flag is
+%% unknown or deleted, or evaluating it raised.
+%%
+%% Every analytics event is keyed by its context (index-event deduplication,
+%% summary context kinds), so the event recorded here may only be created for a
+%% valid context. For an invalid one the default value is returned with the
+%% standard error reason and nothing is recorded. The known-flag path checks
+%% the context in `flag_for_context_check_valid/5', so a valid context is
+%% validated exactly once per evaluation.
+%% @private
+%% @end
+-spec unknown_flag_result(
+    FlagKey :: ldclient_flag:key(),
+    Context :: ldclient_context:context(),
+    DefaultValue :: result_value(),
+    Reason :: {error, error_type()}
+) -> result().
+unknown_flag_result(FlagKey, Context, DefaultValue, Reason) ->
+    case is_valid_context(Context) of
+        true ->
+            ok = maybe_warn_unknown_flag(FlagKey, Reason),
+            Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
+            {{null, DefaultValue, Reason}, Events};
+        false ->
+            invalid_context_result(FlagKey, DefaultValue)
+    end.
+
+-spec maybe_warn_unknown_flag(FlagKey :: ldclient_flag:key(), Reason :: {error, error_type()}) -> ok.
+maybe_warn_unknown_flag(FlagKey, {error, flag_not_found}) ->
+    logger:warning("Unknown feature flag ~p; returning default value", [FlagKey], #{domain => [ldclient]});
+maybe_warn_unknown_flag(_FlagKey, _Reason) ->
+    ok.
+
+%% @doc The result for an evaluation with an invalid context: the default
+%% value, the `user_not_specified' error reason, a warning, and no event.
+%% @private
+%% @end
+-spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value()) -> result().
+invalid_context_result(FlagKey, DefaultValue) ->
+    logger:warning("Flag ~p evaluated with an invalid context; returning default value", [FlagKey], #{domain => [ldclient]}),
+    {{null, DefaultValue, {error, user_not_specified}}, []}.
+
+%% `ldclient_context:is_valid/2' pattern-matches on the shape of the map; a
+%% term that is not a context at all must count as invalid rather than raise.
+-spec is_valid_context(Context :: term()) -> boolean().
+is_valid_context(Context) ->
+    try
+        ldclient_context:is_valid(Context, true)
+    catch _:_ ->
+        false
     end.
 
 -spec flag_key_for_context(
@@ -86,7 +136,7 @@ flag_key_for_context(_Tag, _FlagKey, _Context, DefaultValue, offline, _) ->
 flag_key_for_context(_Tag, _FlagKey, _Context, DefaultValue, _, not_initialized) ->
     {{null, DefaultValue, {error, client_not_ready}}, []};
 flag_key_for_context(Tag, FlagKey, Context, DefaultValue, online, store_initialized) ->
-    logger:warning("Variation called before LaunchDarkly client initialization completed - using last known values from feature store.", #{domain => [ldclient]}),
+    warn_once(Tag, variation_uses_store_data, "Variation called before LaunchDarkly client initialization completed - using last known values from feature store. This message is logged once."),
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
     FlagRecs = FeatureStore:get(Tag, features, FlagKey),
     flag_recs_for_context(FlagKey, FlagRecs, Context, FeatureStore, Tag, DefaultValue);
@@ -145,7 +195,7 @@ all_flags_state(_Context, _Options, _Tag, offline, _) ->
 all_flags_state(_Context, _Options, _Tag, _, not_initialized) ->
     #{<<"$valid">> => false, <<"$flagsState">> => #{}};
 all_flags_state(Context, #{with_reasons := WithReason} = _Options, Tag, Offline, store_initialized) ->
-    logger:warning("Called allFlagsState before client initialization; using last known values from data store.", #{domain => [ldclient]}),
+    warn_all_flags_use_store_data(Tag),
     all_flags_state(Context, #{with_reasons := WithReason} = _Options, Tag, Offline, initialized);
 all_flags_state(Context, #{with_reasons := WithReason} = Options, Tag, _, initialized) ->
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
@@ -246,7 +296,7 @@ all_flags_eval(_Context, _Tag, offline, _) ->
 all_flags_eval(_Context, _Tag, _, not_initialized) ->
     #{flag_values => #{}};
 all_flags_eval(Context, Tag, Offline, store_initialized) ->
-    logger:warning("Called allFlagsState before client initialization; using last known values from data store.", #{domain => [ldclient]}),
+    warn_all_flags_use_store_data(Tag),
     all_flags_eval(Context, Tag, Offline, initialized);
 all_flags_eval(Context, Tag, online, initialized) ->
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
@@ -263,6 +313,18 @@ all_flags_eval(Context, Tag, online, initialized) ->
 %%===================================================================
 %% Internal functions
 %%===================================================================
+
+%% Logs a warning the first time it is requested for a Tag. Later requests are silent.
+-spec warn_once(Tag :: atom(), Warning :: atom(), Message :: string()) -> ok.
+warn_once(Tag, Warning, Message) ->
+    case ldclient_update_processor_state:mark_warning_logged(Tag, Warning) of
+        true -> logger:warning(Message, #{domain => [ldclient]});
+        false -> ok
+    end.
+
+-spec warn_all_flags_use_store_data(Tag :: atom()) -> ok.
+warn_all_flags_use_store_data(Tag) ->
+    warn_once(Tag, all_flags_use_store_data, "Called allFlagsState before client initialization; using last known values from data store. This message is logged once.").
 
 -spec get_state(Tag :: atom()) -> atom().
 get_state(Tag) -> get_state(Tag, ldclient:is_offline(Tag)).
@@ -309,16 +371,10 @@ get_initialization_state(Tag, false) ->
 ) -> result().
 flag_recs_for_context(FlagKey, [], Context, _FeatureStore, _Tag, DefaultValue) ->
     % Flag not found
-    logger:warning("Unknown feature flag ~p; returning default value", [FlagKey], #{domain => [ldclient]}),
-    Reason = {error, flag_not_found},
-    Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
-    {{null, DefaultValue, Reason}, Events};
+    unknown_flag_result(FlagKey, Context, DefaultValue, {error, flag_not_found});
 flag_recs_for_context(FlagKey, [{FlagKey, #{deleted := true}} | _], Context, _FeatureStore, _Tag, DefaultValue) ->
     % Flag found, but it's deleted
-    logger:warning("Unknown feature flag ~p; returning default value", [FlagKey], #{domain => [ldclient]}),
-    Reason = {error, flag_not_found},
-    Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
-    {{null, DefaultValue, Reason}, Events};
+    unknown_flag_result(FlagKey, Context, DefaultValue, {error, flag_not_found});
 flag_recs_for_context(FlagKey, [{FlagKey, Flag} | _], Context, FeatureStore, Tag, DefaultValue) ->
     % Flag found
     flag_for_context_check_valid(Flag, Context, FeatureStore, Tag, DefaultValue).
@@ -331,9 +387,8 @@ flag_for_context_check_valid(Flag, Context, FeatureStore, Tag, DefaultValue) ->
     end.
 
 -spec flag_for_invalid_context(ldclient_flag:flag(), ldclient_context:context(), result_value()) -> result().
-flag_for_invalid_context(_Flag, _Context, DefaultValue) ->
-    Reason = {error, user_not_specified},
-    {{null, DefaultValue, Reason}, []}.
+flag_for_invalid_context(#{key := FlagKey} = _Flag, _Context, DefaultValue) ->
+    invalid_context_result(FlagKey, DefaultValue).
 
 -spec flag_for_context(ldclient_flag:flag(), ldclient_context:context(), atom(), atom(), result_value()) -> result().
 flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue) ->
@@ -445,11 +500,19 @@ check_prerequisite_flag(#{key := PrerequisiteKey, deleted := true}, _, _, Flag, 
     % Prerequisite flag is deleted, short circuit fail
     Result = {fail, {prerequisite_failed, [PrerequisiteKey]}},
     flag_for_context_prerequisites(Result, Flag, Context, FeatureStore, Tag, DefaultValue, Events);
-check_prerequisite_flag(#{key := PrerequisiteKey, on := false}, _, _, Flag, Context, FeatureStore, Tag,
-    DefaultValue, Events, _VisitedFlags) ->
-    % Prerequisite flag is off, short circuit fail
+check_prerequisite_flag(#{key := PrerequisiteKey, on := false} = PrerequisiteFlag, _, _, #{key := FlagKey} = Flag,
+    Context, FeatureStore, Tag, DefaultValue, Events, _VisitedFlags) ->
+    % Prerequisite flag is off. Record its evaluation at its off variation, then fail.
+    % The default value belongs to the dependent flag. Use null so that a prerequisite
+    % without an off variation records a null value.
+    {{ResultVariation, ResultVariationValue, ResultReason}, _} =
+        flag_for_context_valid(PrerequisiteFlag, Context, FeatureStore, Tag, null),
+    NewEvents = [
+        ldclient_event:new_prerequisite_eval(ResultVariation, ResultVariationValue, FlagKey,
+            Context, ResultReason, PrerequisiteFlag) | Events
+    ],
     Result = {fail, {prerequisite_failed, [PrerequisiteKey]}},
-    flag_for_context_prerequisites(Result, Flag, Context, FeatureStore, Tag, DefaultValue, Events);
+    flag_for_context_prerequisites(Result, Flag, Context, FeatureStore, Tag, DefaultValue, NewEvents);
 check_prerequisite_flag(#{prerequisites := SubPrerequisites} = PrerequisiteFlag, Variation, Prerequisites,
     #{key := FlagKey} = Flag, Context, FeatureStore, Tag, DefaultValue, Events, VisitedFlags) ->
     {{ResultVariation, ResultVariationValue, ResultReason}, ResultEvents} =

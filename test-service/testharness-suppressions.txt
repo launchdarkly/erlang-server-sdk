@@ -1,0 +1,3 @@
+persistent data store/redis/daemon mode/caches flag for duration/cache hit persists for TTL
+persistent data store/redis/daemon mode/caches flag for duration/cache miss persists for TTL
+persistent data store/redis/daemon mode/caches flag forever
