@@ -8,6 +8,8 @@
 
 -module(ldclient_storage_map_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -36,7 +38,7 @@
 %%===================================================================
 
 start_link(WorkerRegName, Tag) ->
-    logger:info("Starting map server with name ~p", [WorkerRegName], #{domain => [ldclient]}),
+    ?LOG_INFO("Starting map server with name ~p", [WorkerRegName], #{domain => [ldclient]}),
     gen_server:start_link({local, WorkerRegName}, ?MODULE, [Tag], []).
 
 init([Tag]) ->

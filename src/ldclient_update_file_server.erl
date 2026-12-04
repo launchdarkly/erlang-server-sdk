@@ -6,6 +6,8 @@
 
 -module(ldclient_update_file_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -38,7 +40,7 @@
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    logger:info("Starting file update server for ~p", [Tag], #{domain => [ldclient]}),
+    ?LOG_INFO("Starting file update server for ~p", [Tag], #{domain => [ldclient]}),
     gen_server:start_link(?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -94,10 +96,10 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, #{timer_ref := undefined} = _State) ->
-    logger:info("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
+    ?LOG_INFO("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
     ok;
 terminate(Reason, #{timer_ref := TimerRef} = _State) ->
-    logger:info("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
+    ?LOG_INFO("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
     _ = timer:cancel(TimerRef),
     ok.
 
@@ -164,7 +166,7 @@ read_file(FilePath, ".json") ->
     {ok, Data} = file:read_file(FilePath),
     {ok, jsx:decode(Data, [return_maps])};
 read_file(FilePath, _Extension) ->
-    logger:warning("File had unrecognized file extension. Valid extensions are .yaml and .json. File: ~p", [FilePath], #{domain => [ldclient]}),
+    ?LOG_WARNING("File had unrecognized file extension. Valid extensions are .yaml and .json. File: ~p", [FilePath], #{domain => [ldclient]}),
     {error, #{}}.
 
 -spec try_read_file(FilePath :: string() | binary(), Extension :: string()) -> {ok | error, map()}.
@@ -172,7 +174,7 @@ try_read_file(FilePath, Extension) ->
     try
         read_file(FilePath, Extension)
     catch _:Exception:Stacktrace ->
-        logger:warning("Problem reading file: ~p Exception: ~p ~p", [FilePath, Exception, Stacktrace], #{domain => [ldclient]}),
+        ?LOG_WARNING("Problem reading file: ~p Exception: ~p ~p", [FilePath, Exception, Stacktrace], #{domain => [ldclient]}),
         {error, #{}}
     end.
 
