@@ -180,6 +180,8 @@ check_operators(_) ->
         [<<"in">>, 99.0001, 99.0001, match],
         [<<"in">>, 99, 99.0001, no_match],
         [<<"in">>, 99.0001, 99, no_match],
+        [<<"in">>, 99, 99.0, match],
+        [<<"in">>, 99.0, 99, match],
         [<<"lessThan">>, 99, 99.0001, match],
         [<<"lessThan">>, 99.0001, 99, no_match],
         [<<"lessThan">>, 99, 99, no_match],
