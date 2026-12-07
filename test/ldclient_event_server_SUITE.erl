@@ -48,8 +48,16 @@
     capacity_drops_are_reported_when_the_server_restarts/1,
     published_counts_only_sent_events/1,
     unencodable_drop_reported_once_across_retry/1,
-    a_worker_lost_before_its_retry_has_its_batch_resent/1
+    a_worker_lost_before_its_retry_has_its_batch_resent/1,
+    a_batch_resent_during_the_retry_delay_is_not_retried_again/1,
+    a_worker_lost_during_its_retry_has_its_batch_dropped/1,
+    unformattable_events_do_not_lose_the_batch/1,
+    worker_crash_reports_do_not_contain_the_sdk_key/1,
+    worker_status_does_not_contain_the_sdk_key/1
 ]).
+
+%% logger handler used to capture crash reports
+-export([log/2]).
 
 %%====================================================================
 %% ct functions
@@ -94,7 +102,12 @@ all() ->
         capacity_drops_are_reported_when_the_server_restarts,
         published_counts_only_sent_events,
         unencodable_drop_reported_once_across_retry,
-        a_worker_lost_before_its_retry_has_its_batch_resent
+        a_worker_lost_before_its_retry_has_its_batch_resent,
+        a_batch_resent_during_the_retry_delay_is_not_retried_again,
+        a_worker_lost_during_its_retry_has_its_batch_dropped,
+        unformattable_events_do_not_lose_the_batch,
+        worker_crash_reports_do_not_contain_the_sdk_key,
+        worker_status_does_not_contain_the_sdk_key
     ].
 
 init_per_suite(Config) ->
@@ -1523,9 +1536,190 @@ a_worker_lost_before_its_retry_has_its_batch_resent(_) ->
         ok = ldclient_event_dispatch_controlled:reset(Tag)
     end.
 
+%% A batch sent again because its worker exited during the retry delay has
+%% already had its first attempt, so the resend is its retry: when the resend
+%% fails too, the batch is not sent a third time.
+a_batch_resent_during_the_retry_delay_is_not_retried_again(_) ->
+    Tag = resent_once,
+    HandlerId = {?MODULE, a_batch_resent_during_the_retry_delay_is_not_retried_again, self()},
+    ok = attach_send_errors(HandlerId),
+    ok = ldclient_event_dispatch_controlled:reset(Tag),
+    ok = ldclient_event_dispatch_controlled:set(Tag, send_result, {error, temporary, "simulated outage"}),
+    register_collector(),
+    ok = ldclient:start_instance("", Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled})),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"resent-once">>), #{}),
+        wait_for_event_count(Tag, 1),
+        ok = ldclient_event_server:flush(Tag),
+        {_, PayloadId} = collect_payload_and_id_with_key(<<"resent-once">>, 3000),
+        ok = receive_send_error(Tag, temporary),
+        [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
+        %% Let the worker finish handling the failed attempt, then lose it while
+        %% its retry is pending.
+        _ = sys:get_state(Worker),
+        exit(Worker, kill),
+        {_, PayloadId} = collect_payload_and_id_with_key(<<"resent-once">>, 3000),
+        ok = receive_send_error(Tag, temporary),
+        wait_for_no_event(<<"resent-once">>, 2500)
+    after
+        telemetry:detach(HandlerId),
+        _ = (catch ldclient:stop_instance(Tag)),
+        ok = ldclient_event_dispatch_controlled:reset(Tag)
+    end.
+
+%% A worker lost while its retry is in flight has made both of the batch's
+%% attempts, so the batch is reported as dropped instead of sent a third time.
+a_worker_lost_during_its_retry_has_its_batch_dropped(_) ->
+    Tag = retry_in_flight_lost,
+    HandlerId = {?MODULE, a_worker_lost_during_its_retry_has_its_batch_dropped, self()},
+    ok = attach_send_errors(HandlerId),
+    ok = ldclient_event_dispatch_controlled:reset(Tag),
+    ok = ldclient_event_dispatch_controlled:set(Tag, send_result, {error, temporary, "simulated outage"}),
+    ok = ldclient_event_dispatch_controlled:set(Tag, send_delay_ms, 1000),
+    register_collector(),
+    ok = ldclient:start_instance("", Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled})),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"retry-in-flight">>), #{}),
+        wait_for_event_count(Tag, 1),
+        ok = ldclient_event_server:flush(Tag),
+        {_, _PayloadId} = collect_payload_and_id_with_key(<<"retry-in-flight">>, 4000),
+        ok = receive_send_error(Tag, temporary),
+        [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
+        %% The controlled dispatcher sleeps before it answers, so the worker is
+        %% in timer:sleep/1 only while its retry is in flight.
+        wait_until(fun() ->
+            process_info(Worker, current_function) =:= {current_function, {timer, sleep, 1}}
+        end, 300),
+        exit(Worker, kill),
+        ok = receive_send_error(Tag, worker_exit),
+        wait_for_no_event(<<"retry-in-flight">>, 2500)
+    after
+        telemetry:detach(HandlerId),
+        _ = (catch ldclient:stop_instance(Tag)),
+        ok = ldclient_event_dispatch_controlled:reset(Tag)
+    end.
+
+%% An event that cannot be formatted for delivery (here the index event of a
+%% context with an attribute holding a map with an integer key) is dropped and
+%% reported; the rest of the batch and the summary are still sent.
+unformattable_events_do_not_lose_the_batch(_) ->
+    Tag = publisher,
+    HandlerId = {?MODULE, unformattable_events_do_not_lose_the_batch, self()},
+    Self = self(),
+    ok = telemetry:attach(
+        HandlerId,
+        [ldclient, events, dropped],
+        fun(_Event, Measurements, Metadata, _Config) ->
+            Self ! {dropped, Measurements, Metadata}
+        end,
+        undefined
+    ),
+    register_collector(),
+    try
+        BadContext = ldclient_context:new_from_map(#{key => <<"fmt-bad">>, kind => <<"user">>, <<"obj">> => #{1 => 2}}),
+        true = ldclient_context:is_valid(BadContext, false),
+        Eval = ldclient_event:new_for_unknown_flag(<<"fmt-flag">>, BadContext, false, {error, flag_not_found}),
+        ok = ldclient_event_server:add_event(Tag, Eval, #{}),
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"fmt-ok">>), #{}),
+        wait_for_event_count(Tag, 2),
+        ok = ldclient_event_server:flush(Tag),
+        Payload = collect_payload_with_key(<<"fmt-ok">>, 3000),
+        [] = [E || E <- Payload, event_context_key(E) =:= <<"fmt-bad">>],
+        [#{<<"features">> := #{<<"fmt-flag">> := #{<<"counters">> := [#{<<"count">> := 1}]}}}] =
+            [E || #{<<"kind">> := <<"summary">>} = E <- Payload],
+        receive
+            {dropped, #{count := 1}, #{tag := Tag, reason := unencodable}} -> ok
+        after 1000 ->
+            ct:fail("Expected a dropped telemetry event for the event that could not be formatted")
+        end
+    after
+        telemetry:detach(HandlerId)
+    end.
+
+%% A reporter worker's crash report shows its state without the SDK key,
+%% although the dispatcher keeps the key in its state.
+worker_crash_reports_do_not_contain_the_sdk_key(_) ->
+    Tag = crash_report_key,
+    SdkKey = "sdk-key-crash-report-5f0c2e",
+    HandlerId = crash_report_capture,
+    ok = logger:add_handler(HandlerId, ?MODULE, #{config => #{pid => self()}}),
+    register_collector(),
+    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_crash_once})),
+    try
+        [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"crash-report">>), #{}),
+        wait_for_event_count(Tag, 1),
+        ok = ldclient_event_server:flush(Tag),
+        %% The dispatcher crashes the worker on its first send; the batch is then
+        %% sent again by a replacement worker.
+        {_, PayloadId} = collect_payload_and_id_with_key(<<"crash-report">>, 3000),
+        {_, PayloadId} = collect_payload_and_id_with_key(<<"crash-report">>, 3000),
+        %% The test update requestor fails on unknown SDK keys, so only the
+        %% worker's own reports are checked.
+        Logged = [E || #{meta := #{pid := Pid}} = E <- collect_log_events(500), Pid =:= Worker],
+        [Report] = [R || #{msg := {report, #{label := {gen_server, terminate}} = R}} <- Logged],
+        true = contains(maps:get(state, Report), "/bulk"),
+        [] = [E || E <- Logged, contains(E, SdkKey)]
+    after
+        _ = logger:remove_handler(HandlerId),
+        _ = (catch ldclient:stop_instance(Tag)),
+        _ = persistent_term:erase({ldclient_event_dispatch_crash_once, Tag})
+    end.
+
+%% The httpc dispatcher keeps the SDK key in its request headers. A worker's
+%% status, formatted like its crash report, shows its state without the key.
+worker_status_does_not_contain_the_sdk_key(_) ->
+    Tag = status_key,
+    SdkKey = "sdk-key-status-8d41a7",
+    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_httpc})),
+    try
+        [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
+        Status = sys:get_status(Worker),
+        true = contains(Status, "/bulk"),
+        false = contains(Status, SdkKey)
+    after
+        _ = (catch ldclient:stop_instance(Tag))
+    end.
+
 %%====================================================================
 %% Helpers
 %%====================================================================
+
+%% logger handler callback: forward every log event to the test process.
+log(LogEvent, #{config := #{pid := Pid}}) ->
+    Pid ! {log_event, LogEvent},
+    ok.
+
+collect_log_events(QuietMs) ->
+    collect_log_events(QuietMs, []).
+
+collect_log_events(QuietMs, Acc) ->
+    receive
+        {log_event, LogEvent} -> collect_log_events(QuietMs, [LogEvent | Acc])
+    after QuietMs ->
+        lists:reverse(Acc)
+    end.
+
+contains(Term, String) ->
+    string:find(lists:flatten(io_lib:format("~p", [Term])), String) =/= nomatch.
+
+attach_send_errors(HandlerId) ->
+    Self = self(),
+    telemetry:attach(
+        HandlerId,
+        [ldclient, events, send_error],
+        fun(_Event, Measurements, Metadata, _Config) ->
+            Self ! {send_error, Measurements, Metadata}
+        end,
+        undefined
+    ).
+
+receive_send_error(Tag, Type) ->
+    receive
+        {send_error, _, #{tag := Tag, type := Type}} -> ok
+    after 3000 ->
+        ct:fail("Expected a send_error telemetry event of type ~p", [Type])
+    end.
 
 identify_event(Key) ->
     ldclient_event:new_identify(ldclient_context:new_from_user(#{key => Key})).

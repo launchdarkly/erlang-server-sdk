@@ -48,7 +48,10 @@
 %% A batch handed to a worker, kept until the worker reports back so that it can
 %% be re-dispatched once if the worker exits mid-send. The payload id travels with
 %% it so a re-dispatch reuses the same `X-LaunchDarkly-Payload-ID' and the
-%% service can deduplicate a request that was in fact delivered.
+%% service can deduplicate a request that was in fact delivered. `Attempt' is 0
+%% while the batch may still be sent twice, and 1 once its second attempt has
+%% started: the worker is retrying it, or it was re-dispatched after a worker
+%% exit. A batch at attempt 1 whose worker exits is dropped.
 -type in_flight() :: {[ldclient_event:event()], summary_event() | undefined, Attempt :: 0 | 1, uuid:uuid()}.
 
 -type summary_event() :: #{} | #{
@@ -292,6 +295,13 @@ handle_info(housekeeping, #{housekeeping_interval_ms := Interval} = State) ->
     State2 = maybe_start_deferred(maybe_drain(State1)),
     Ref = erlang:send_after(Interval, self(), housekeeping),
     {noreply, State2#{housekeeping_timer_ref := Ref}};
+handle_info({worker_retrying, Pid}, #{busy_workers := Busy} = State) ->
+    case Busy of
+        #{Pid := {Batch, Summary, _Attempt, PayloadId}} ->
+            {noreply, State#{busy_workers := Busy#{Pid := {Batch, Summary, 1, PayloadId}}}};
+        _ ->
+            {noreply, State}
+    end;
 handle_info({worker_done, Pid}, #{busy_workers := Busy, idle_workers := Idle} = State) ->
     State1 = State#{busy_workers := maps:remove(Pid, Busy), idle_workers := [Pid|Idle]},
     {noreply, maybe_start_deferred(maybe_drain(State1))};
@@ -809,7 +819,7 @@ pop_batch(#{buffer := Buffer, batch_size := BatchSize, event_count := Count, flu
 
 -spec dispatch(pid(), [ldclient_event:event()], summary_event() | undefined, 0 | 1, uuid:uuid(), state()) -> state().
 dispatch(Worker, Batch, Summary, Attempt, PayloadId, #{busy_workers := Busy} = State) ->
-    ok = ldclient_event_process_server:send_batch(Worker, self(), Batch, Summary, PayloadId),
+    ok = ldclient_event_process_server:send_batch(Worker, self(), Batch, Summary, PayloadId, Attempt),
     %% Keep the batch until the worker reports back so it is not lost if the
     %% worker exits (crash, or a cast that raced with the worker's exit).
     State#{busy_workers := Busy#{Worker => {Batch, Summary, Attempt, PayloadId}}}.
@@ -821,7 +831,7 @@ requeue_lost_batch({ok, {Batch, Summary, 0, PayloadId}}, Reason, #{retry_batches
     State#{retry_batches := Retry ++ [{Batch, Summary, PayloadId}]};
 requeue_lost_batch({ok, {Batch, _Summary, _Attempt, _PayloadId}}, Reason, #{tag := Tag} = State) ->
     telemetry:execute([ldclient, events, send_error], #{count => 1}, #{tag => Tag, type => worker_exit}),
-    error_logger:error_msg("Event worker for ~p exited (~p) again while sending a batch of ~b events; dropping it",
+    error_logger:error_msg("Event worker for ~p exited (~p) during the last attempt to send a batch of ~b events; dropping it",
         [Tag, Reason, length(Batch)]),
     State;
 requeue_lost_batch(error, _Reason, State) ->

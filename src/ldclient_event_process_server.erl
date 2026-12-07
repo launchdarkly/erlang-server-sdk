@@ -13,10 +13,13 @@
 
 %% Behavior callbacks
 -export([code_change/3, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
+-if(?OTP_RELEASE < 25).
+-export([format_status/2]).
+-endif.
 
 %% API
 -export([
-    send_batch/5,
+    send_batch/6,
     get_last_server_time/1,
     ets_table_name/1
 ]).
@@ -50,12 +53,20 @@
 %% while a retry is pending. `SummaryEvent' is either
 %% a summary event map or `undefined'. `PayloadId' is chosen by the owner so
 %% that a batch re-dispatched after a worker exit keeps the same id.
+%%
+%% A batch is sent at most twice: once, and once more after a temporary
+%% failure. `Attempt' is 0 for a batch that has not been sent yet, which the
+%% worker retries once, and 1 for a batch sent again after a worker exit, which
+%% is that second attempt and is not retried. Just before a retry the worker
+%% sends `Owner' `{worker_retrying, self()}', so that a batch whose worker exits
+%% during its retry is not sent a third time.
 %% @end
 -spec send_batch(Worker :: pid(), Owner :: pid(), Events :: [ldclient_event:event()],
-                 SummaryEvent :: ldclient_event_server:summary_event() | undefined, PayloadId :: uuid:uuid()) ->
+                 SummaryEvent :: ldclient_event_server:summary_event() | undefined, PayloadId :: uuid:uuid(),
+                 Attempt :: 0 | 1) ->
     ok.
-send_batch(Worker, Owner, Events, SummaryEvent, PayloadId) ->
-    gen_server:cast(Worker, {send_batch, Owner, Events, SummaryEvent, PayloadId}).
+send_batch(Worker, Owner, Events, SummaryEvent, PayloadId, Attempt) ->
+    gen_server:cast(Worker, {send_batch, Owner, Events, SummaryEvent, PayloadId, Attempt}).
 
 -spec get_last_server_time(Tag :: atom()) -> integer().
 get_last_server_time(Tag) ->
@@ -116,18 +127,22 @@ handle_call(_Request, _From, State) ->
 
 -spec handle_cast(Request :: term(), State :: state()) ->
     {noreply, NewState :: state()}.
-handle_cast({send_batch, Owner, Events, SummaryEvent, PayloadId},
-    #{global_private_attributes := GlobalPrivateAttributes} = State) ->
-    FormattedSummaryEvent = format_summary_event(SummaryEvent),
-    FormattedEvents = format_events(Events, GlobalPrivateAttributes),
+handle_cast({send_batch, Owner, Events, SummaryEvent, PayloadId, Attempt},
+    #{global_private_attributes := GlobalPrivateAttributes, tag := Tag} = State) ->
+    {FormattedSummaryEvent, SummaryDropped} = format_summary(SummaryEvent),
+    {FormattedEvents, EventsDropped} = format_events(Events, GlobalPrivateAttributes),
+    ok = report_unencodable(Tag, SummaryDropped + EventsDropped),
     OutputEvents = combine_events(FormattedEvents, FormattedSummaryEvent),
     StartTime = erlang:monotonic_time(),
-    {noreply, do_send(Owner, OutputEvents, PayloadId, StartTime, State)};
+    {noreply, do_send(Owner, OutputEvents, PayloadId, Attempt, StartTime, State)};
 handle_cast(_Request, State) ->
     {noreply, State}.
 
 handle_info({send, Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus}, State) ->
-    %% The scheduled retry timer has fired; resend the same bytes.
+    %% The scheduled retry timer has fired; resend the same bytes. From here on
+    %% the batch has made both of its attempts, which the owner needs to know if
+    %% this worker exits before it reports back.
+    _ = Owner ! {worker_retrying, self()},
     {noreply, attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus, State)};
 handle_info(_Info, State) ->
     {noreply, State}.
@@ -140,26 +155,55 @@ terminate(_Reason, _State) ->
 code_change(_OldVsn, State, _Extra) ->
     {ok, State}.
 
-%% @doc Redact SDK key from state for logging
+%% @doc Keep the SDK key out of crash reports and `sys:get_status/1'.
+%% The dispatcher received the key in `init/2' and may keep it anywhere in its
+%% state (the httpc dispatcher keeps it in its request headers), so that state
+%% is replaced as a whole. The other keys of the status are returned unchanged:
+%% `gen' discards the whole status if any is missing.
 %% @private
-%%
 %% @end
-format_status(#{state := State}) ->
-    #{state => State#{sdk_key => "[REDACTED]"}};
-format_status(Other) ->
-    Other.
+format_status(#{state := State} = Status) ->
+    Status#{state => redact(State)};
+format_status(Status) ->
+    Status.
+
+-if(?OTP_RELEASE < 25).
+%% Before OTP 25, gen_server only calls format_status/2.
+format_status(normal, [_PDict, State]) ->
+    [{data, [{"State", redact(State)}]}];
+format_status(terminate, [_PDict, State]) ->
+    redact(State).
+-endif.
+
+-spec redact(term()) -> term().
+redact(#{} = State) ->
+    State#{sdk_key => "[REDACTED]", dispatcher_state => "[REDACTED]"};
+redact(State) ->
+    State.
 
 %%===================================================================
 %% Internal functions
 %%===================================================================
 
--spec format_events([ldclient_event:event()], ldclient_config:private_attributes()) -> list().
+%% @doc Format the events of a batch for delivery, returning them with the
+%% number of events that could not be formatted. Such an event (for example one
+%% whose context holds an attribute value the context filter cannot walk) is
+%% left out instead of crashing the worker and losing the whole batch, as
+%% `encode/2' does for an event that is not JSON.
+%% @end
+-spec format_events([ldclient_event:event()], ldclient_config:private_attributes()) ->
+    {[map()], non_neg_integer()}.
 format_events(Events, GlobalPrivateAttributes) ->
-    {FormattedEvents, _} = lists:foldl(fun format_event/2, {[], GlobalPrivateAttributes}, Events),
-    lists:reverse(FormattedEvents).
+    {FormattedEvents, Dropped} = lists:foldl(fun(Event, {Acc, N}) ->
+        try format_event(Event, GlobalPrivateAttributes) of
+            FormattedEvent -> {[FormattedEvent|Acc], N}
+        catch
+            error:_ -> {Acc, N + 1}
+        end
+    end, {[], 0}, Events),
+    {lists:reverse(FormattedEvents), Dropped}.
 
--spec format_event(ldclient_event:event(), {list(), ldclient_config:private_attributes()}) ->
-    {FormattedEvents :: list(), GlobalPrivateAttributes :: ldclient_config:private_attributes()}.
+-spec format_event(ldclient_event:event(), ldclient_config:private_attributes()) -> map().
 format_event(
     #{
         type := feature_request,
@@ -175,7 +219,7 @@ format_event(
             prereq_of := PrereqOf
         }
     } = Event,
-    {FormattedEvents, GlobalPrivateAttributes}
+    GlobalPrivateAttributes
 ) ->
     Kind = if Debug -> <<"debug">>; true -> <<"feature">> end,
     OutputEvent = maybe_set_prereq_of(PrereqOf, #{
@@ -187,25 +231,22 @@ format_event(
         <<"default">> => Default,
         <<"version">> => Version
     }),
-    FormattedEvent = format_event_set_context(Kind, Context, maybe_set_reason(Event, OutputEvent), GlobalPrivateAttributes),
-    {[FormattedEvent|FormattedEvents], GlobalPrivateAttributes};
-format_event(#{type := identify, timestamp := Timestamp, context := Context}, {FormattedEvents, GlobalPrivateAttributes}) ->
+    format_event_set_context(Kind, Context, maybe_set_reason(Event, OutputEvent), GlobalPrivateAttributes);
+format_event(#{type := identify, timestamp := Timestamp, context := Context}, GlobalPrivateAttributes) ->
     Kind = <<"identify">>,
     OutputEvent = #{
         <<"kind">> => Kind,
         <<"creationDate">> => Timestamp
     },
-    FormattedEvent = format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes),
-    {[FormattedEvent|FormattedEvents], GlobalPrivateAttributes};
-format_event(#{type := index, timestamp := Timestamp, context := Context}, {FormattedEvents, GlobalPrivateAttributes}) ->
+    format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes);
+format_event(#{type := index, timestamp := Timestamp, context := Context}, GlobalPrivateAttributes) ->
     Kind = <<"index">>,
     OutputEvent = #{
         <<"kind">> => Kind,
         <<"creationDate">> => Timestamp
     },
-    FormattedEvent = format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes),
-    {[FormattedEvent|FormattedEvents], GlobalPrivateAttributes};
-format_event(#{type := custom, timestamp := Timestamp, key := Key, context := Context, data := Data} = Event, {FormattedEvents, GlobalPrivateAttributes}) ->
+    format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes);
+format_event(#{type := custom, timestamp := Timestamp, key := Key, context := Context, data := Data} = Event, GlobalPrivateAttributes) ->
     Kind = <<"custom">>,
     OutputEvent = maybe_set_metric_value(Event, #{
         <<"kind">> => Kind,
@@ -213,17 +254,15 @@ format_event(#{type := custom, timestamp := Timestamp, key := Key, context := Co
         <<"key">> => Key,
         <<"data">> => Data
     }),
-    FormattedEvent = format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes),
-    {[FormattedEvent|FormattedEvents], GlobalPrivateAttributes};
-format_event(#{type := custom, timestamp := Timestamp, key := Key, context := Context} = Event, {FormattedEvents, GlobalPrivateAttributes}) ->
+    format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes);
+format_event(#{type := custom, timestamp := Timestamp, key := Key, context := Context} = Event, GlobalPrivateAttributes) ->
     Kind = <<"custom">>,
     OutputEvent = maybe_set_metric_value(Event, #{
         <<"kind">> => Kind,
         <<"creationDate">> => Timestamp,
         <<"key">> => Key
     }),
-    FormattedEvent = format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes),
-    {[FormattedEvent|FormattedEvents], GlobalPrivateAttributes}.
+    format_event_set_context(Kind, Context, OutputEvent, GlobalPrivateAttributes).
 
 maybe_set_prereq_of(null, OutputEvent) -> OutputEvent;
 maybe_set_prereq_of(PrereqOf, OutputEvent) -> OutputEvent#{<<"prereqOf">> => PrereqOf}.
@@ -259,6 +298,16 @@ maybe_set_metric_value(#{metric_value := MetricValue}, OutputEvent) ->
     OutputEvent#{<<"metricValue">> => MetricValue};
 maybe_set_metric_value(_, OutputEvent) ->
     OutputEvent.
+
+%% The summary is built by the event server, so formatting it is not expected
+%% to fail; if it does, the batch's other events are still sent.
+-spec format_summary(ldclient_event_server:summary_event() | undefined) -> {map(), 0 | 1}.
+format_summary(SummaryEvent) ->
+    try
+        {format_summary_event(SummaryEvent), 0}
+    catch
+        error:_ -> {#{}, 1}
+    end.
 
 -spec format_summary_event(ldclient_event_server:summary_event() | undefined) -> map().
 format_summary_event(undefined) -> #{};
@@ -318,13 +367,13 @@ combine_events([], OutputSummaryEvent) when map_size(OutputSummaryEvent) == 0 ->
 combine_events(OutputEvents, OutputSummaryEvent) when map_size(OutputSummaryEvent) == 0 -> OutputEvents;
 combine_events(OutputEvents, OutputSummaryEvent) -> [OutputSummaryEvent|OutputEvents].
 
--spec do_send(pid(), list(), uuid:uuid(), integer(), state()) -> state().
-do_send(Owner, OutputEvents, PayloadId, StartTime, #{tag := Tag} = State) ->
+-spec do_send(pid(), list(), uuid:uuid(), 0 | 1, integer(), state()) -> state().
+do_send(Owner, OutputEvents, PayloadId, Attempt, StartTime, #{tag := Tag} = State) ->
     %% Encode once. The retry resends the same bytes, so an unencodable event
     %% is dropped and reported exactly once, and the counts reported below
     %% describe what is actually sent.
     case encode(OutputEvents, Tag) of
-        {ok, JsonEvents, Count} -> attempt(Owner, JsonEvents, Count, PayloadId, 0, StartTime, undefined, State);
+        {ok, JsonEvents, Count} -> attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, undefined, State);
         empty -> done(Owner, State)
     end.
 
@@ -458,18 +507,21 @@ encode(OutputEvents, Tag) ->
         error:_ ->
             Sanitized = [sanitize_summary(E) || E <- OutputEvents],
             Encodable = [E || E <- Sanitized, is_encodable(E)],
-            Dropped = length(Sanitized) - length(Encodable),
-            case Dropped of
-                0 -> ok;
-                _ ->
-                    telemetry:execute([ldclient, events, dropped], #{count => Dropped}, #{tag => Tag, reason => unencodable}),
-                    error_logger:error_msg("Dropped ~b events for ~p that could not be encoded as JSON", [Dropped, Tag])
-            end,
+            ok = report_unencodable(Tag, length(Sanitized) - length(Encodable)),
             case Encodable of
                 [] -> empty;
                 _ -> {ok, jsx:encode(Encodable), length(Encodable)}
             end
     end.
+
+%% Report events left out of a batch because they could not be formatted or
+%% encoded as JSON.
+-spec report_unencodable(atom(), non_neg_integer()) -> ok.
+report_unencodable(_Tag, 0) ->
+    ok;
+report_unencodable(Tag, Dropped) ->
+    telemetry:execute([ldclient, events, dropped], #{count => Dropped}, #{tag => Tag, reason => unencodable}),
+    error_logger:error_msg("Dropped ~b events for ~p that could not be formatted or encoded as JSON", [Dropped, Tag]).
 
 %% A summary carries, per flag, the default value the application passed to the
 %% first evaluation of that flag in the window, and for an unknown flag (or a

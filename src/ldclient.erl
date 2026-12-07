@@ -125,8 +125,9 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %%       `capacity' (full-fidelity events dropped because
 %%       the buffer was at `events_capacity'; their evaluations are still in
 %%       the summary) and `unencodable' (events left out of a
-%%       request because they could not be encoded as JSON; emitted by the
-%%       worker while it encodes a batch). Shed events are not included.</li>
+%%       request because they could not be formatted for delivery or encoded
+%%       as JSON; emitted by the worker while it prepares a batch). Shed
+%%       events are not included.</li>
 %%   <li>`[ldclient, events, shed]' - emitted at every flush and at shutdown
 %%       when callers shed events since the previous report; measurement
 %%       `count' is the number of events the callers discarded without sending
