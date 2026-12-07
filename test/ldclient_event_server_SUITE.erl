@@ -53,7 +53,8 @@
     a_worker_lost_during_its_retry_has_its_batch_dropped/1,
     unformattable_events_do_not_lose_the_batch/1,
     worker_crash_reports_do_not_contain_the_sdk_key/1,
-    worker_status_does_not_contain_the_sdk_key/1
+    worker_status_does_not_contain_the_sdk_key/1,
+    an_idle_worker_hibernates_and_sends_the_next_batch/1
 ]).
 
 %% logger handler used to capture crash reports
@@ -107,7 +108,8 @@ all() ->
         a_worker_lost_during_its_retry_has_its_batch_dropped,
         unformattable_events_do_not_lose_the_batch,
         worker_crash_reports_do_not_contain_the_sdk_key,
-        worker_status_does_not_contain_the_sdk_key
+        worker_status_does_not_contain_the_sdk_key,
+        an_idle_worker_hibernates_and_sends_the_next_batch
     ].
 
 init_per_suite(Config) ->
@@ -1681,9 +1683,40 @@ worker_status_does_not_contain_the_sdk_key(_) ->
         _ = (catch ldclient:stop_instance(Tag))
     end.
 
+%% A worker that is idle after a batch hibernates, so it does not keep the
+%% memory it used for that batch. A hibernated worker wakes up for the next
+%% batch and sends it.
+an_idle_worker_hibernates_and_sends_the_next_batch(_) ->
+    Tag = hibernating_worker,
+    register_collector(),
+    ok = ldclient:start_instance("", Tag, instance_options(#{})),
+    try
+        [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
+        lists:foreach(fun(Key) ->
+            ok = ldclient_event_server:add_event(Tag, identify_event(Key), #{}),
+            wait_for_event_count(Tag, 1),
+            ok = ldclient_event_server:flush(Tag),
+            _ = collect_payload_with_key(Key, 3000),
+            ok = wait_until_hibernated(Worker, 40)
+        end, [<<"hibernate-1">>, <<"hibernate-2">>])
+    after
+        _ = (catch ldclient:stop_instance(Tag))
+    end.
+
 %%====================================================================
 %% Helpers
 %%====================================================================
+
+wait_until_hibernated(Pid, 0) ->
+    ct:fail("Worker did not hibernate: ~p", [erlang:process_info(Pid, current_function)]);
+wait_until_hibernated(Pid, Retries) ->
+    case erlang:process_info(Pid, current_function) of
+        {current_function, {erlang, hibernate, 3}} ->
+            ok;
+        _ ->
+            timer:sleep(50),
+            wait_until_hibernated(Pid, Retries - 1)
+    end.
 
 %% logger handler callback: forward every log event to the test process.
 log(LogEvent, #{config := #{pid := Pid}}) ->

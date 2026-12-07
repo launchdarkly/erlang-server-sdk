@@ -41,6 +41,13 @@
 %% existing contract); a permanent failure is not retried.
 -define(RETRY_DELAY_MS, 1000).
 
+%% A worker that is idle for this long hibernates. Hibernation releases the
+%% memory that the worker used to format and encode its last batch, which an
+%% idle process otherwise keeps. The time is shorter than the retry delay, so a
+%% worker that waits to retry also releases that memory. A worker that gets
+%% batches back to back does not hibernate between them.
+-define(HIBERNATE_AFTER_MS, 500).
+
 %%===================================================================
 %% API
 %%===================================================================
@@ -94,7 +101,7 @@ get_last_server_time(Tag) ->
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    gen_server:start_link(?MODULE, [Tag], []).
+    gen_server:start_link(?MODULE, [Tag], [{hibernate_after, ?HIBERNATE_AFTER_MS}]).
 
 -spec init(Args :: term()) ->
     {ok, State :: state()} | {ok, State :: state(), timeout() | hibernate} |
