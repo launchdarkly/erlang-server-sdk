@@ -293,9 +293,12 @@ get_event_schema() ->
     ?EVENT_SCHEMA.
 
 %% @doc Provide basic options for using TLS.
-%% Uses the trusted certificates of the operating system, and follows the
-%% recommendations from the Erlang Security Working Group.
-%% https://erlef.github.io/security-wg/secure_coding_and_deployment_hardening/ssl
+%% The trusted certificates come from the certificate store of the operating
+%% system, through `public_key:cacerts_get/0'. The options verify the server
+%% certificate and host name, and allow up to 3 intermediate certificates.
+%% They enable TLS 1.2 and TLS 1.3. The cipher suites are the OTP default
+%% suites, without the TLS 1.2 suites that do not use ECDHE key exchange and
+%% without the suites that use SHA-1 for the MAC.
 %%
 %% @end
 -spec tls_basic_options() -> [ssl:tls_client_option()].
