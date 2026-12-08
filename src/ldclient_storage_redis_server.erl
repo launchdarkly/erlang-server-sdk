@@ -7,6 +7,8 @@
 
 -module(ldclient_storage_redis_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -45,7 +47,7 @@ tag => atom()
 %%===================================================================
 
 start_link(WorkerRegName, Tag) ->
-    error_logger:info_msg("Starting redis server with name ~p", [WorkerRegName]),
+    ?LOG_INFO("Starting redis server with name ~p", [WorkerRegName], #{domain => [ldclient]}),
     gen_server:start_link({local, WorkerRegName}, ?MODULE, [Tag], []).
 
 -spec set_tls_options(Options :: list(), TlsOptions :: list()) -> OutOptions :: list().
@@ -69,7 +71,10 @@ init([Tag]) ->
     State = #{
         client => Client,
         prefix => Prefix,
-        buckets => [],
+        % Redis has no empty hash, so the buckets exist only in this state.
+        % The supervisor can restart this process. Each start must set the buckets again.
+        % Without them, each read returns bucket_not_found. Daemon mode needs them too.
+        buckets => [features, segments],
         tag => Tag
     },
     {ok, State}.
@@ -206,14 +211,10 @@ bucket_exists(Bucket, Buckets) when is_atom(Bucket) ->
     {ok | {error, already_exists, string()}, NewBuckets :: list()}.
 create_bucket(true, Bucket, _Client, _Prefix, Buckets) ->
     {{error, already_exists, "Redis hash " ++ atom_to_list(Bucket) ++ " already exists."}, Buckets};
-create_bucket(false, Bucket, Client, Prefix, Buckets) ->
-    case eredis:q(Client, ["HSET", bucket_name(Prefix, Bucket), null, null]) of
-        {ok, _} ->
-            {ok, [Bucket | Buckets]};
-        {error, Reason} ->
-            error_logger:error_msg("Redis connection error during create_bucket for ~p: ~p", [Bucket, Reason]),
-            {ok, [Bucket | Buckets]}
-    end.
+create_bucket(false, Bucket, _Client, _Prefix, Buckets) ->
+    %% Redis has no empty hash, so the bucket exists only in the server state.
+    %% Readers treat an absent hash as an empty bucket.
+    {ok, [Bucket | Buckets]}.
 
 %% @doc Empty a bucket
 %% @private
@@ -228,10 +229,9 @@ empty_bucket(false, Bucket, _Client, _Prefix) ->
 empty_bucket(true, Bucket, Client, Prefix) ->
     case eredis:q(Client, ["DEL", bucket_name(Prefix, Bucket)]) of
         {ok, _} ->
-            {ok, _} = create_bucket(false, Bucket, Client, Prefix, []),
             ok;
         {error, Reason} ->
-            error_logger:error_msg("Redis connection error during empty_bucket for ~p: ~p", [Bucket, Reason]),
+            ?LOG_ERROR("Redis connection error during empty_bucket for ~p: ~p", [Bucket, Reason], #{domain => [ldclient]}),
             ok
     end.
 
@@ -248,15 +248,16 @@ all_items(false, Bucket, _Client, _Prefix) ->
 all_items(true, Bucket, Client, Prefix) ->
     case eredis:q(Client, ["HGETALL", bucket_name(Prefix, Bucket)]) of
         {ok, Values} ->
-            NullFilter = [<<"null">>],
-            NewValues = lists:filter(fun(Elem) ->
-                not lists:member(Elem, NullFilter) end, Values), %This removes the initial null key and value
-            pairs(NewValues, Bucket);
+            pairs(Values, Bucket);
         {error, Reason} ->
-            error_logger:error_msg("Redis error listing all items in bucket ~p: ~s", [Bucket, format_error(Reason)]),
+            ?LOG_ERROR("Redis error listing all items in bucket ~p: ~s", [Bucket, format_error(Reason)], #{domain => [ldclient]}),
             []
     end.
 
+%% Earlier SDK versions wrote a placeholder field with the key and value "null".
+%% Other SDK instances can still write it, so skip it.
+pairs([<<"null">>, <<"null">> | L], Bucket) ->
+    pairs(L, Bucket);
 pairs([A, B | L], Bucket) ->
     Decoded = jsx:decode(B, [return_maps]),
     if
@@ -284,6 +285,8 @@ lookup_key(true, Key, Bucket, Client, Prefix) ->
         {ok, Value} ->
             if
                 (Value == undefined) -> [];
+                %% Skip the placeholder field that earlier SDK versions wrote.
+                (Value == <<"null">>) -> [];
                 true ->
                     Decoded = jsx:decode(Value, [return_maps]),
                     if
@@ -296,7 +299,7 @@ lookup_key(true, Key, Bucket, Client, Prefix) ->
                     end
             end;
         {error, Reason} ->
-            error_logger:error_msg("Redis error looking up key ~p in bucket ~p: ~s", [Key, Bucket, format_error(Reason)]),
+            ?LOG_ERROR("Redis error looking up key ~p in bucket ~p: ~s", [Key, Bucket, format_error(Reason)], #{domain => [ldclient]}),
             []
     end.
 
@@ -317,18 +320,18 @@ upsert_items(true, Items, Bucket, Client, Prefix) ->
                     case eredis:q(Client, ["HSET", bucket_name(Prefix, Bucket), K, jsx:encode(V)]) of
                         {ok, _} -> ok;
                         {error, Reason} ->
-                            error_logger:error_msg("Redis connection error during HSET for ~p key ~p: ~p", [Bucket, K, Reason]),
+                            ?LOG_ERROR("Redis connection error during HSET for ~p key ~p: ~p", [Bucket, K, Reason], #{domain => [ldclient]}),
                             ok
                     end
                 end, ok, Items),
             case eredis:q(Client, ["UNWATCH"]) of
                 {ok, <<"OK">>} -> Result;
                 {error, Reason} ->
-                    error_logger:error_msg("Redis connection error during UNWATCH for ~p: ~p", [Bucket, Reason]),
+                    ?LOG_ERROR("Redis connection error during UNWATCH for ~p: ~p", [Bucket, Reason], #{domain => [ldclient]}),
                     ok
             end;
         {error, Reason} ->
-            error_logger:error_msg("Redis connection error during WATCH for ~p: ~p", [Bucket, Reason]),
+            ?LOG_ERROR("Redis connection error during WATCH for ~p: ~p", [Bucket, Reason], #{domain => [ldclient]}),
             ok
     end.
 
@@ -360,7 +363,7 @@ delete_key(true, Key, Bucket, Client, Prefix) ->
     case eredis:q(Client, ["HDEL", bucket_name(Prefix, Bucket), Key]) of
         {ok, _} -> ok;
         {error, Reason} ->
-            error_logger:error_msg("Redis connection error during delete_key for ~p key ~p: ~p", [Bucket, Key, Reason]),
+            ?LOG_ERROR("Redis connection error during delete_key for ~p key ~p: ~p", [Bucket, Key, Reason], #{domain => [ldclient]}),
             ok
     end.
 
@@ -380,7 +383,7 @@ set_init(Client, Prefix) ->
     case eredis:q(Client, ["SET", lists:concat([Prefix, ":$inited"]), ""]) of
         {ok, _} -> ok;
         {error, Reason} ->
-            error_logger:error_msg("Redis connection error during set_init: ~p", [Reason]),
+            ?LOG_ERROR("Redis connection error during set_init: ~p", [Reason], #{domain => [ldclient]}),
             ok
     end.
 
@@ -393,6 +396,6 @@ get_init(Client, Prefix) ->
                 _ -> true
             end;
         {error, Reason} ->
-            error_logger:error_msg("Redis error getting init flag: ~s", [format_error(Reason)]),
+            ?LOG_ERROR("Redis error getting init flag: ~s", [format_error(Reason)], #{domain => [ldclient]}),
             false
     end.

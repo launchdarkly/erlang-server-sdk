@@ -7,6 +7,8 @@
 
 -module(ldclient_config).
 
+-include_lib("kernel/include/logger.hrl").
+
 %% API
 -export([init/0]).
 -export([parse_options/2]).
@@ -142,7 +144,7 @@
 -define(DEFAULT_POLLING_UPDATE_REQUESTOR, ldclient_update_requestor_httpc).
 -define(MINIMUM_POLLING_INTERVAL, 30).
 -define(USER_AGENT, "ErlangClient").
--define(VERSION, "3.12.1"). %% x-release-please-version
+-define(VERSION, "3.13.1"). %% x-release-please-version
 -define(EVENT_SCHEMA, "4").
 -define(DEFAULT_OFFLINE, false).
 -define(DEFAULT_REDIS_HOST, "127.0.0.1").
@@ -444,8 +446,8 @@ set_valid_tag(Key, Value, MapOrUndefined) ->
                 false -> #{Key => Value}
             end;
         false ->
-            error_logger:warning_msg("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
-            " be 64 characters or less, and cannot be an empty string.", [Key]),
+            ?LOG_WARNING("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
+            " be 64 characters or less, and cannot be an empty string.", [Key], #{domain => [ldclient]}),
             MapOrUndefined
     end.
 
@@ -501,10 +503,10 @@ tls_base_options() ->
 tls_basic_options(true) ->
     tls_basic_linux_options();
 tls_basic_options(false) ->
-    error_logger:warning_msg("TLS options are falling back to using the certifi store.
+    ?LOG_WARNING("TLS options are falling back to using the certifi store.
     This means the OS certificate store was not in the default location (/etc/ssl/certs/ca-certificates.crt).
     Please specify a custom location. You can use tls_ca_certfile_options, or fully specify the tls_options.
-    You may see this warning in development on Mac/Windows."),
+    You may see this warning in development on Mac/Windows.", #{domain => [ldclient]}),
     tls_basic_certifi_options().
 
 -spec validate_tag_value(Value :: binary() | undefined) -> boolean().
@@ -573,5 +575,5 @@ bounded_integer_option(Key, Options, Default, Max) ->
 
 -spec warn_invalid_option(atom(), term(), term()) -> ok.
 warn_invalid_option(Key, Value, Default) ->
-    error_logger:warning_msg("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default]),
+    ?LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default], #{domain => [ldclient]}),
     ok.

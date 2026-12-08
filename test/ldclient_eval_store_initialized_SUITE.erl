@@ -18,15 +18,11 @@
     restarted_instance_logs_store_data_warning_again/1
 ]).
 
-%% error_logger handler callbacks
--export([init/1]).
--export([handle_event/2]).
--export([handle_call/2]).
--export([handle_info/2]).
--export([terminate/2]).
--export([code_change/3]).
+%% logger handler callback
+-export([log/2]).
 
 -define(TAG, store_initialized_test).
+-define(HANDLER_ID, ldclient_store_initialized_test_handler).
 -define(VARIATION_WARNING,
     "Variation called before LaunchDarkly client initialization completed - using last known values from feature store. This message is logged once.").
 -define(ALL_FLAGS_WARNING,
@@ -53,15 +49,13 @@ end_per_suite(_) ->
     ok = application:stop(ldclient).
 
 init_per_testcase(_, Config) ->
-    error_logger:tty(false),
-    error_logger:add_report_handler(?MODULE, self()),
+    ok = logger:add_handler(?HANDLER_ID, ?MODULE, #{config => #{parent => self()}}),
     start_store_initialized_instance(),
     Config.
 
 end_per_testcase(_, _Config) ->
     stop_store_initialized_instance(),
-    error_logger:delete_report_handler(?MODULE),
-    error_logger:tty(true),
+    ok = logger:remove_handler(?HANDLER_ID),
     ok.
 
 %%====================================================================
@@ -146,38 +140,27 @@ stop_store_initialized_instance() ->
     meck:unload(ldclient_instance),
     ok = ldclient:stop_instance(?TAG).
 
-%% Returns how many times the handler captured a warning with the given format.
-count_warnings(Format) ->
-    length([F || F <- collect_warnings([]), F =:= Format]).
+%% Returns how many times the handler captured a warning with the given message.
+count_warnings(Message) ->
+    length([M || M <- collect_warnings([]), M =:= Message]).
 
 collect_warnings(Acc) ->
     receive
-        {warning_log, Format, _Data} -> collect_warnings([Format | Acc])
+        {warning_log, Message} -> collect_warnings([Message | Acc])
     after 500 ->
         lists:reverse(Acc)
     end.
 
 %%====================================================================
-%% error_logger handler callbacks
+%% logger handler callback
 %%====================================================================
 
-init(Parent) ->
-    {ok, Parent}.
-
-handle_event({warning_msg, _GL, {_Pid, Format, Data}}, Parent) ->
-    Parent ! {warning_log, Format, Data},
-    {ok, Parent};
-handle_event(_Event, Parent) ->
-    {ok, Parent}.
-
-handle_call(_Request, State) ->
-    {ok, ok, State}.
-
-handle_info(_Info, State) ->
-    {ok, State}.
-
-terminate(_Reason, _State) ->
+log(#{level := warning, msg := Msg}, #{config := #{parent := Parent}}) ->
+    Parent ! {warning_log, message_text(Msg)},
+    ok;
+log(_Event, _Config) ->
     ok.
 
-code_change(_OldVsn, State, _Extra) ->
-    {ok, State}.
+message_text({string, String}) -> unicode:characters_to_list(String);
+message_text({report, Report}) -> lists:flatten(io_lib:format("~p", [Report]));
+message_text({Format, Args}) -> lists:flatten(io_lib:format(Format, Args)).

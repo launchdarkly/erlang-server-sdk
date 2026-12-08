@@ -2,7 +2,9 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "versioning": "default",
+      "versioning": "prerelease",
+      "prerelease": true,
+      "release-as": "4.0.0-alpha.1",
       "bootstrap-sha": "a1f0d642229adc421be6d5eb8fc67c55adec5ff0",
       "extra-files": [
         "src/ldclient_config.erl",

@@ -7,6 +7,8 @@
 
 -module(ldclient_storage_ets_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -35,7 +37,7 @@
 %%===================================================================
 
 start_link(WorkerRegName, Tag) ->
-    error_logger:info_msg("Starting ets server with name ~p", [WorkerRegName]),
+    ?LOG_INFO("Starting ets server with name ~p", [WorkerRegName], #{domain => [ldclient]}),
     gen_server:start_link({local, WorkerRegName}, ?MODULE, [Tag], []).
 
 init([Tag]) ->

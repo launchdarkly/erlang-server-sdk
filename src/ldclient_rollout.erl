@@ -6,6 +6,8 @@
 
 -module(ldclient_rollout).
 
+-include_lib("kernel/include/logger.hrl").
+
 %% API
 -export([new/1]).
 -export([bucket_context/6]).
@@ -49,7 +51,8 @@
 %%===================================================================
 
 -spec new(map()) -> rollout().
-new(#{<<"variations">> := Variations} = Map) ->
+new(#{<<"variations">> := Variations} = RawMap) ->
+    Map = ldclient_flag:without_null_properties(RawMap),
     #{
         variations => parse_variations(Variations),
         bucketBy => get_bucket_by(Map),
@@ -63,7 +66,7 @@ parse_rollout_kind(<<"experiment">>) -> experiment;
 parse_rollout_kind(<<"rollout">>) -> rollout;
 parse_rollout_kind(Kind) ->
     %% If we are not familiar with this kind, then log it and default to rollout.
-    error_logger:warning_msg("Unrecognized rollout type: ~p", [Kind]),
+    ?LOG_WARNING("Unrecognized rollout type: ~p", [Kind], #{domain => [ldclient]}),
     rollout.
 
 -spec rollout_context(
@@ -116,7 +119,8 @@ bucket_context(Seed, Key, Salt, Context, BucketBy, ContextKind) ->
 
 -spec parse_variations([map()]) -> [weighted_variation()].
 parse_variations(Variations) ->
-    F = fun(#{<<"variation">> := Variation} = Map, Acc) ->
+    F = fun(#{<<"variation">> := Variation} = RawMap, Acc) ->
+            Map = ldclient_flag:without_null_properties(RawMap),
             Data = #{
                 variation => Variation,
                 weight => maps:get(<<"weight">>, Map, 0),

@@ -6,6 +6,8 @@
 
 -module(ldclient_event_process_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -406,19 +408,19 @@ attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus,
             done(Owner, State);
         {error, temporary, Reason, StatusCode} when Attempt =:= 0 ->
             emit_send_error(Tag, temporary, StatusCode),
-            error_logger:warning_msg("Temporary error sending events (~p); retrying once", [Reason]),
+            ?LOG_WARNING("Temporary error sending events (~p); retrying once", [Reason], #{domain => [ldclient]}),
             %% The batch stays outstanding (no `worker_done') until the retry
             %% resolves, so the owner can send it again if this worker exits.
             _ = erlang:send_after(?RETRY_DELAY_MS, self(), {send, Owner, JsonEvents, Count, PayloadId, 1, StartTime, StatusCode}),
             State;
         {error, temporary, Reason, StatusCode} ->
             emit_send_error(Tag, temporary, StatusCode),
-            error_logger:error_msg("Temporary error sending events (~p); retry failed, dropping batch", [Reason]),
+            ?LOG_ERROR("Temporary error sending events (~p); retry failed, dropping batch", [Reason], #{domain => [ldclient]}),
             emit_flush(Tag, Count, Size, StartTime, failed, last_response(StatusCode, PreviousStatus)),
             done(Owner, State);
         {error, permanent, Reason, StatusCode} ->
             emit_send_error(Tag, permanent, StatusCode),
-            error_logger:error_msg("Permanent error sending events (~p); dropping batch", [Reason]),
+            ?LOG_ERROR("Permanent error sending events (~p); dropping batch", [Reason], #{domain => [ldclient]}),
             emit_flush(Tag, Count, Size, StartTime, failed, last_response(StatusCode, PreviousStatus)),
             done(Owner, State)
     end.
@@ -528,7 +530,7 @@ report_unencodable(_Tag, 0) ->
     ok;
 report_unencodable(Tag, Dropped) ->
     telemetry:execute([ldclient, events, dropped], #{count => Dropped}, #{tag => Tag, reason => unencodable}),
-    error_logger:error_msg("Dropped ~b events for ~p that could not be formatted or encoded as JSON", [Dropped, Tag]).
+    ?LOG_ERROR("Dropped ~b events for ~p that could not be formatted or encoded as JSON", [Dropped, Tag], #{domain => [ldclient]}).
 
 %% A summary carries, per flag, the default value the application passed to the
 %% first evaluation of that flag in the window, and for an unknown flag (or a

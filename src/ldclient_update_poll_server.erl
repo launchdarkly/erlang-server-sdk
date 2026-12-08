@@ -6,6 +6,8 @@
 
 -module(ldclient_update_poll_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -behaviour(gen_server).
 
 %% Supervision
@@ -42,7 +44,7 @@
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    error_logger:info_msg("Starting polling update server for ~p", [Tag]),
+    ?LOG_INFO("Starting polling update server for ~p", [Tag], #{domain => [ldclient]}),
     gen_server:start_link(?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -98,7 +100,7 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, #{timer_ref := TimerRef} = _State) ->
-    error_logger:info_msg("Terminating polling, reason: ~p", [Reason]),
+    ?LOG_INFO("Terminating polling, reason: ~p", [Reason], #{domain => [ldclient]}),
     _ = timer:cancel(TimerRef),
     ok;
 terminate(_Reason, _State) ->
@@ -128,21 +130,37 @@ poll(#{ feature_store := FeatureStore,
         storage_tag := Tag } = State) ->
     {Result, NewRequestorState} = Requestor:all(Uri, RequestorState),
     ok = process_response(Result, FeatureStore, Tag, Uri),
-    true = ldclient_update_processor_state:set_initialized_state(Tag, true),
+    ok = set_initialized_after_success(Result, Tag),
     State#{requestor_state := NewRequestorState}.
+
+%% Set the client to initialized only after a successful poll. A successful
+%% poll gets flag data or a not-modified response. A failed poll does not
+%% change the initialized state.
+-spec set_initialized_after_success(ldclient_update_requestor:response(), atom()) -> ok.
+set_initialized_after_success({ok, _}, Tag) ->
+    true = ldclient_update_processor_state:set_initialized_state(Tag, true),
+    ok;
+set_initialized_after_success({error, _}, _Tag) ->
+    ok.
 
 -spec process_response(ldclient_update_requestor:response(), atom(), atom(), string()) -> ok.
 process_response({error, {bad_status, 401, _Reason}}, _, _, Uri) ->
-    error_logger:warning_msg("Invalid SDK key when when polling for updates at URL ~p. Verify that your SDK key is correct.", [Uri]),
+    ?LOG_WARNING("Invalid SDK key when when polling for updates at URL ~p. Verify that your SDK key is correct.", [Uri], #{domain => [ldclient]}),
     ok;
 process_response({error, {bad_status, 404, _Reason}}, _, _, Uri) ->
-    error_logger:warning_msg("Resource not found when polling for updates at URL ~p.", [Uri]),
+    ?LOG_WARNING("Resource not found when polling for updates at URL ~p.", [Uri], #{domain => [ldclient]}),
     ok;
 process_response({error, {bad_status, StatusCode, Reason}}, _, _, Uri) when StatusCode >= 300 ->
-    error_logger:warning_msg("Unexpected response code: ~p when polling for updates at URL ~p: ~p.", [StatusCode, Uri, Reason]),
+    ?LOG_WARNING("Unexpected response code: ~p when polling for updates at URL ~p: ~p.", [StatusCode, Uri, Reason], #{domain => [ldclient]}),
     ok;
 process_response({error, network_error}, _, _, Uri) ->
-    error_logger:warning_msg("Failed to connect to update server at: %p", [Uri]),
+    ?LOG_WARNING("Failed to connect to update server at: ~p", [Uri], #{domain => [ldclient]}),
+    ok;
+process_response({error, {decompress_error, Reason}}, _, _, Uri) ->
+    ?LOG_WARNING("Failed to decompress the polling response from URL ~p: ~p.", [Uri, Reason], #{domain => [ldclient]}),
+    ok;
+process_response({error, {unsupported_encoding, Encoding}}, _, _, Uri) ->
+    ?LOG_ERROR("Unsupported content encoding ~p in the polling response from URL ~p.", [Encoding, Uri], #{domain => [ldclient]}),
     ok;
 process_response({ok, not_modified}, _, _, _) -> ok;
 process_response({ok, ResponseBody}, FeatureStore, Tag, _) ->
@@ -157,7 +175,7 @@ process_response({ok, ResponseBody}, FeatureStore, Tag, _) ->
 process_response_body(ResponseBody, ldclient_storage_redis, Tag) ->
     Data = jsx:decode(ResponseBody, [return_maps]),
     [Flags, Segments] = get_put_items(Data),
-    error_logger:info_msg("Received poll event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)]),
+    ?LOG_INFO("Received poll event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)], #{domain => [ldclient]}),
     ok = ldclient_storage_redis:upsert_clean(Tag, features, Flags),
     ok = ldclient_storage_redis:upsert_clean(Tag, segments, Segments),
     ok = ldclient_storage_redis:set_init(Tag);

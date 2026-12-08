@@ -95,6 +95,16 @@ init(_Tag, SdkKey) -> #{
 %%
 %% @end
 -spec all(Uri :: string(), State :: any()) -> {ldclient_update_requestor:response(), any()}.
+all(Uri, #{sdk_key := "sdk-key-flags-segments-then-internal-error"} = State) ->
+    %% The first poll gets flags and segments. All later polls get an HTTP 500 error.
+    Result = case maps:get(polled, State, false) of
+        false ->
+            {FlagsSegments, _} = all(Uri, #{sdk_key => "sdk-key-flags-segments"}),
+            FlagsSegments;
+        true ->
+            {error, {bad_status, 500, ""}}
+    end,
+    {Result, State#{polled => true}};
 all(_Uri, State) ->
     #{sdk_key := SdkKey} = State,
     Result = case SdkKey of
@@ -106,6 +116,10 @@ all(_Uri, State) ->
             {error, {bad_status, 500, ""}};
         "sdk-key-network-error" ->
             {error, network_error};
+        "sdk-key-decompress-error" ->
+            {error, {decompress_error, data_error}};
+        "sdk-key-unsupported-encoding" ->
+            {error, {unsupported_encoding, "br"}};
         "sdk-key-flags-segments" ->
             {_, FlagBin, _} = get_simple_flag(),
             {_, SegmentBin, _} = get_simple_segment(),
