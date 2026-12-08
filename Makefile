@@ -1,5 +1,4 @@
 REBAR3 = rebar3
-ERL_VERSION = `erl -eval 'io:fwrite("~s~n", [erlang:system_info(otp_release)]), halt().' -noshell`
 
 all:
 	@$(REBAR3) do clean, compile, ct, dialyzer
@@ -47,12 +46,7 @@ build-contract-tests:
 	@mkdir -p test-service/_checkouts
 	@rm -f $(CURDIR)/test-service/_checkouts/ldclient
 	@ln -sf $(CURDIR)/ $(CURDIR)/test-service/_checkouts/ldclient
-	@if [ "$(ERL_VERSION)" -ge "26" ]; then\
-		echo Dialyze for OTP 26+;\
-		cd test-service && $(REBAR3) as otp26 dialyzer;\
-	else\
-		cd test-service && $(REBAR3) dialyzer;\
-	fi
+	@cd test-service && $(REBAR3) dialyzer
 	@cd test-service && $(REBAR3) as prod release
 
 start-contract-test-service:
