@@ -37,6 +37,8 @@
 -export([track/4]).
 -export([track_metric/4]).
 -export([track_metric/5]).
+-export([flush/0]).
+-export([flush/1]).
 
 %% Constants
 -define(DEFAULT_INSTANCE_NAME, default).
@@ -275,6 +277,32 @@ track_metric(Key, Context, Data, Metric, Tag) ->
         Event = ldclient_event:new_custom(Key, ensure_context(Context), Data, Metric),
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
+
+%% @doc Flush buffered events
+%%
+%% Sends the buffered analytics events and the summary of flag evaluations now,
+%% instead of at the end of the flush interval. The function returns when the
+%% events are handed off for delivery. It does not wait for the delivery to
+%% complete. If the instance is offline, or `send_events' is `false', the
+%% function does nothing.
+%%
+%% This function uses the default client instance.
+%% @end
+-spec flush() -> ok.
+flush() ->
+    flush(?DEFAULT_INSTANCE_NAME).
+
+%% @doc Flush buffered events of a specific client instance
+%%
+%% Sends the buffered analytics events and the summary of flag evaluations now,
+%% instead of at the end of the flush interval. The function returns when the
+%% events are handed off for delivery. It does not wait for the delivery to
+%% complete. If the instance is offline, or `send_events' is `false', the
+%% function does nothing.
+%% @end
+-spec flush(Tag :: atom()) -> ok.
+flush(Tag) when is_atom(Tag) ->
+    ldclient_event_server:flush(Tag).
 
 %% @doc Take a context or a context and return a context.
 %%

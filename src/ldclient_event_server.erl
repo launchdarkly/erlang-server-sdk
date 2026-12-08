@@ -80,7 +80,7 @@ add_event(Tag, Event, Options) when is_atom(Tag) ->
 %% @doc Flush buffered events
 %%
 %% @end
--spec flush(Tag :: atom) -> ok.
+-spec flush(Tag :: atom()) -> ok.
 flush(Tag) when is_atom(Tag) ->
     ServerName = get_local_reg_name(Tag),
     gen_server:call(ServerName, {flush, Tag}).

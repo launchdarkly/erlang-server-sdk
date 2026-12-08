@@ -26,7 +26,10 @@
     fail_and_retry/1,
     payload_id_differs/1,
     add_flag_eval_events_flush_in_experiment_fallthrough/1,
-    add_flag_eval_events_flush_in_experiment_rule_match/1
+    add_flag_eval_events_flush_in_experiment_rule_match/1,
+    flush_sends_the_events_of_the_default_instance/1,
+    flush_sends_the_events_of_a_named_instance/1,
+    flush_does_nothing_for_an_offline_instance/1
 ]).
 
 %%====================================================================
@@ -49,7 +52,10 @@ all() ->
         fail_and_retry,
         payload_id_differs,
         add_flag_eval_events_flush_in_experiment_fallthrough,
-        add_flag_eval_events_flush_in_experiment_rule_match
+        add_flag_eval_events_flush_in_experiment_rule_match,
+        flush_sends_the_events_of_the_default_instance,
+        flush_sends_the_events_of_a_named_instance,
+        flush_does_nothing_for_an_offline_instance
     ].
 
 init_per_suite(Config) ->
@@ -260,7 +266,7 @@ send_await_events(Events, Options, Tag) ->
     IncludeReasons = maps:get(include_reasons, Options, false),
     Flush = maps:get(flush, Options, false),
     [ok = ldclient_event_server:add_event(Tag, E, #{include_reasons => IncludeReasons}) || E <- Events],
-    ok = if Flush -> ldclient_event_server:flush(Tag); true -> ok end,
+    ok = if Flush -> ldclient:flush(Tag); true -> ok end,
     receive_events().
 
 await_events() ->
@@ -1064,3 +1070,61 @@ add_flag_eval_events_flush_in_experiment_rule_match(_) ->
             <<"creationDate">> := _
         }
     ] = ActualEvents.
+
+%% The default instance flushes every 30 seconds, so a payload that arrives
+%% within the 2 second wait of receive_events/0 comes from the explicit flush.
+flush_sends_the_events_of_the_default_instance(_) ->
+    register_event_forwarding_process(),
+    ok = ldclient:identify(#{key => <<"flush-default">>}),
+    ok = ldclient:flush(),
+    {ActualEvents, _} = receive_events(),
+    [
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{<<"key">> := <<"flush-default">>, <<"kind">> := <<"user">>}
+        }
+    ] = ActualEvents.
+
+flush_sends_the_events_of_a_named_instance(_) ->
+    Tag = flush_named,
+    ok = ldclient:start_instance("", Tag, #{
+        stream => false,
+        events_dispatcher => ldclient_event_dispatch_test,
+        polling_update_requestor => ldclient_update_requestor_test
+    }),
+    try
+        register_event_forwarding_process(),
+        ok = ldclient:identify(#{key => <<"flush-named">>}, Tag),
+        ok = ldclient:flush(Tag),
+        {ActualEvents, _} = receive_events(),
+        [
+            #{
+                <<"kind">> := <<"identify">>,
+                <<"context">> := #{<<"key">> := <<"flush-named">>, <<"kind">> := <<"user">>}
+            }
+        ] = ActualEvents
+    after
+        ldclient:stop_instance(Tag)
+    end.
+
+flush_does_nothing_for_an_offline_instance(_) ->
+    Tag = flush_offline,
+    ok = ldclient:start_instance("", Tag, #{
+        offline => true,
+        events_dispatcher => ldclient_event_dispatch_test
+    }),
+    try
+        register_event_forwarding_process(),
+        ok = ldclient:identify(#{key => <<"flush-offline">>}, Tag),
+        ok = ldclient:flush(Tag),
+        receive
+            {Events, _PayloadId} -> ct:fail("Offline instance sent events: ~p", [Events])
+        after 500 ->
+            ok
+        end
+    after
+        ldclient:stop_instance(Tag),
+        Forwarder = whereis(ldclient_test_events),
+        true = unregister(ldclient_test_events),
+        exit(Forwarder, kill)
+    end.
