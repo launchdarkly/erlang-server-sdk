@@ -1,12 +1,21 @@
-%% gun 2.6.0 and cowlib 2.20.0 require OTP 27: gun calls proc_lib:set_label/1
-%% and cowlib uses maybe_expr. Constrain both on older releases.
+%% gun 2.6.0, cowlib 2.20.0 and ranch 2.3.0 require OTP 27: gun and ranch call
+%% proc_lib:set_label/1, and cowlib uses maybe_expr. Constrain them on older
+%% releases. cowboy is only a test dependency, so its constraint goes in the
+%% test profile. Applications that use the SDK do not get that profile.
 case list_to_integer(erlang:system_info(otp_release)) < 27 of
     true ->
         Overrides = proplists:get_value(overrides, CONFIG, []),
-        lists:keystore(overrides, 1, CONFIG, {overrides, [
+        Config = lists:keystore(overrides, 1, CONFIG, {overrides, [
             {override, shotgun, [{deps, [{gun, "~> 2.5.0"}]}]},
             {override, gun, [{deps, [{cowlib, "~> 2.19.0"}]}]}
-            | Overrides]});
+            | Overrides]}),
+        Profiles = proplists:get_value(profiles, Config, []),
+        Test = proplists:get_value(test, Profiles, []),
+        TestWithOverrides = lists:keystore(overrides, 1, Test, {overrides, [
+            {override, cowboy, [{deps, [{cowlib, "~> 2.19.0"}, {ranch, "~> 2.2.0"}]}]}
+        ]}),
+        lists:keystore(profiles, 1, Config,
+            {profiles, lists:keystore(test, 1, Profiles, {test, TestWithOverrides})});
     false ->
         CONFIG
 end.
