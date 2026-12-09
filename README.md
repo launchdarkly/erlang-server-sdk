@@ -16,6 +16,8 @@ While this version of the LaunchDarkly SDK requires Erlang/OTP 27 or later, you 
 
 Refer to the [SDK reference guide](https://docs.launchdarkly.com/sdk/server-side/erlang) for instructions on getting started with using the SDK.
 
+To upgrade from 3.x to 4.0, read the [migration guide](MIGRATING.md).
+
 ## Learn more
 
 Read our [documentation](http://docs.launchdarkly.com) for in-depth instructions on configuring and using LaunchDarkly. You can also head straight to the [complete reference guide for this SDK](https://docs.launchdarkly.com/sdk/server-side/erlang).
