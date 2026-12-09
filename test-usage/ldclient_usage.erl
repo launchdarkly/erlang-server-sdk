@@ -12,7 +12,8 @@
 
 -export([
     init_with_all_options/0,
-    use_variation_with_all_types_context/0
+    use_variation_with_all_types_context/0,
+    use_flush/0
 ]).
 
 init_with_all_options() ->
@@ -70,3 +71,11 @@ use_variation_with_all_types_context() ->
             <<"object">> => #{<<"a">> => <<"b">>}
         },
         ldclient_context:new(<<"org-key">>, <<"org">>)))))))), false).
+
+use_flush() ->
+    ok = ldclient:flush(async),
+    ok = ldclient:flush(async, instance_name),
+    case ldclient:flush(5000, instance_name) of
+        ok -> ok;
+        {error, timeout} -> ok
+    end.

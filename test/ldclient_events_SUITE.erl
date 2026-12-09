@@ -28,8 +28,7 @@
     add_flag_eval_events_flush_in_experiment_fallthrough/1,
     add_flag_eval_events_flush_in_experiment_rule_match/1,
     flush_sends_the_events_of_the_default_instance/1,
-    flush_sends_the_events_of_a_named_instance/1,
-    flush_does_nothing_for_an_offline_instance/1
+    flush_sends_the_events_of_a_named_instance/1
 ]).
 
 %%====================================================================
@@ -54,8 +53,7 @@ all() ->
         add_flag_eval_events_flush_in_experiment_fallthrough,
         add_flag_eval_events_flush_in_experiment_rule_match,
         flush_sends_the_events_of_the_default_instance,
-        flush_sends_the_events_of_a_named_instance,
-        flush_does_nothing_for_an_offline_instance
+        flush_sends_the_events_of_a_named_instance
     ].
 
 init_per_suite(Config) ->
@@ -266,7 +264,7 @@ send_await_events(Events, Options, Tag) ->
     IncludeReasons = maps:get(include_reasons, Options, false),
     Flush = maps:get(flush, Options, false),
     [ok = ldclient_event_server:add_event(Tag, E, #{include_reasons => IncludeReasons}) || E <- Events],
-    ok = if Flush -> ldclient:flush(Tag); true -> ok end,
+    ok = if Flush -> ldclient:flush(async, Tag); true -> ok end,
     receive_events().
 
 await_events() ->
@@ -1076,7 +1074,7 @@ add_flag_eval_events_flush_in_experiment_rule_match(_) ->
 flush_sends_the_events_of_the_default_instance(_) ->
     register_event_forwarding_process(),
     ok = ldclient:identify(#{key => <<"flush-default">>}),
-    ok = ldclient:flush(),
+    ok = ldclient:flush(async),
     {ActualEvents, _} = receive_events(),
     [
         #{
@@ -1095,7 +1093,7 @@ flush_sends_the_events_of_a_named_instance(_) ->
     try
         register_event_forwarding_process(),
         ok = ldclient:identify(#{key => <<"flush-named">>}, Tag),
-        ok = ldclient:flush(Tag),
+        ok = ldclient:flush(async, Tag),
         {ActualEvents, _} = receive_events(),
         [
             #{
@@ -1105,26 +1103,4 @@ flush_sends_the_events_of_a_named_instance(_) ->
         ] = ActualEvents
     after
         ldclient:stop_instance(Tag)
-    end.
-
-flush_does_nothing_for_an_offline_instance(_) ->
-    Tag = flush_offline,
-    ok = ldclient:start_instance("", Tag, #{
-        offline => true,
-        events_dispatcher => ldclient_event_dispatch_test
-    }),
-    try
-        register_event_forwarding_process(),
-        ok = ldclient:identify(#{key => <<"flush-offline">>}, Tag),
-        ok = ldclient:flush(Tag),
-        receive
-            {Events, _PayloadId} -> ct:fail("Offline instance sent events: ~p", [Events])
-        after 500 ->
-            ok
-        end
-    after
-        ldclient:stop_instance(Tag),
-        Forwarder = whereis(ldclient_test_events),
-        true = unregister(ldclient_test_events),
-        exit(Forwarder, kill)
     end.

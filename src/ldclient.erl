@@ -17,7 +17,8 @@
 %% `events_capacity' events, the SDK drops new full-fidelity events, but the
 %% summary event still counts their evaluations. When the SDK cannot accept
 %% events, for example because they arrive faster than it can process them,
-%% it discards new events of every kind. These are shed events.
+%% it discards new events of every kind. These are shed events. Use
+%% `flush/1' or `flush/2' to send the buffered events now.
 %%
 %% == Telemetry ==
 %%
@@ -87,8 +88,8 @@
 -export([track/4]).
 -export([track_metric/4]).
 -export([track_metric/5]).
--export([flush/0]).
 -export([flush/1]).
+-export([flush/2]).
 
 %% Constants
 -define(DEFAULT_INSTANCE_NAME, default).
@@ -337,31 +338,46 @@ track_metric(Key, Context, Data, Metric, Tag) ->
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
 
-%% @doc Flush buffered events
+%% @doc Flush the buffered events of the default client instance
 %%
-%% Sends the buffered analytics events and the summary of flag evaluations now,
-%% instead of at the end of the flush interval. The function returns when the
-%% events are handed off for delivery. It does not wait for the delivery to
-%% complete. If the instance is offline, or `send_events' is `false', the
-%% function does nothing.
-%%
-%% This function uses the default client instance.
+%% See `flush/2'.
 %% @end
--spec flush() -> ok.
-flush() ->
-    flush(?DEFAULT_INSTANCE_NAME).
+-spec flush(Wait :: async) -> ok;
+           (Timeout :: pos_integer()) -> ok | {error, timeout}.
+flush(Wait) ->
+    flush(Wait, ?DEFAULT_INSTANCE_NAME).
 
-%% @doc Flush buffered events of a specific client instance
+%% @doc Flush the buffered events of a client instance
 %%
 %% Sends the buffered analytics events and the summary of flag evaluations now,
-%% instead of at the end of the flush interval. The function returns when the
-%% events are handed off for delivery. It does not wait for the delivery to
-%% complete. If the instance is offline, or `send_events' is `false', the
-%% function does nothing.
+%% instead of at the end of the flush interval.
+%%
+%% With `async', the function returns immediately and does not wait for the
+%% delivery. When the SDK cannot accept more events, it discards the request.
+%% The next scheduled flush then sends the events.
+%%
+%% With a timeout in milliseconds, the function waits until the delivery of
+%% all events that were buffered before the call is complete. It then returns
+%% `ok'. A delivery is complete when it succeeds, or when it fails and the SDK
+%% does not try it again. If the timeout expires first, the function returns
+%% `{error, timeout}' and the delivery continues. The timeout must be a
+%% positive integer. The function also returns `ok' if the instance is not
+%% running, or if it stops during the wait, because the instance then holds no
+%% events.
+%%
+%% A `telemetry' handler runs in the process that emits the event. Do not call
+%% this function with a timeout from a handler of an `ldclient' event. The call
+%% can wait for the process that runs the handler, until the timeout expires.
+%%
+%% If the instance is offline, or `send_events' is `false', the function does
+%% nothing and returns `ok'.
 %% @end
--spec flush(Tag :: atom()) -> ok.
-flush(Tag) when is_atom(Tag) ->
-    ldclient_event_server:flush(Tag).
+-spec flush(Wait :: async, Tag :: atom()) -> ok;
+           (Timeout :: pos_integer(), Tag :: atom()) -> ok | {error, timeout}.
+flush(async, Tag) when is_atom(Tag) ->
+    ldclient_event_server:flush(Tag);
+flush(Timeout, Tag) when is_integer(Timeout), Timeout > 0, is_atom(Tag) ->
+    ldclient_event_server:flush_and_wait(Tag, Timeout).
 
 %% @doc Take a context or a context and return a context.
 %%
