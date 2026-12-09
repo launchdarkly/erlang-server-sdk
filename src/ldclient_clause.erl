@@ -171,6 +171,9 @@ check_attribute_against_clause_value_result(false, ContextValue, Operator, Rest)
 check_attribute_against_clause_value(null, _Operator, _ClauseValue) -> false;
 check_attribute_against_clause_value(_ContextValue, _Operator, null) -> false;
 check_attribute_against_clause_value(Value, in, Value) -> true;
+check_attribute_against_clause_value(ContextValue, in, ClauseValue)
+    when is_number(ContextValue), is_number(ClauseValue) ->
+    ContextValue == ClauseValue;
 check_attribute_against_clause_value(_ContextValue, in, _ClauseValue) -> false;
 check_attribute_against_clause_value(ContextValue, endsWith, ClauseValue)
     when is_binary(ContextValue), is_binary(ClauseValue) ->
