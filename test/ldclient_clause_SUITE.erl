@@ -16,7 +16,9 @@
     malformed_flag_for_invalid_reference/1,
     already_visited_segment_results_in_malformed_flag/1,
     supports_nested_segments/1,
-    check_operators/1
+    check_operators/1,
+    in_compares_numbers_by_value/1,
+    segment_rule_in_compares_numbers_by_value/1
 ]).
 
 %%====================================================================
@@ -30,7 +32,9 @@ all() ->
         malformed_flag_for_invalid_reference,
         already_visited_segment_results_in_malformed_flag,
         supports_nested_segments,
-        check_operators
+        check_operators,
+        in_compares_numbers_by_value,
+        segment_rule_in_compares_numbers_by_value
     ].
 
 init_per_suite(Config) ->
@@ -48,6 +52,21 @@ end_per_testcase(_, _Config) ->
 %%====================================================================
 %% Helpers
 %%====================================================================
+
+%% Matches an "in" clause on attrToTest against a user context.
+%% The context has ContextValue in attrToTest.
+match_in_clause(ClauseValues, Negate, ContextValue) ->
+    Clause = ldclient_clause:new(#{
+        <<"attribute">> => <<"attrToTest">>,
+        <<"contextKind">> => <<"user">>,
+        <<"op">> => <<"in">>,
+        <<"values">> => ClauseValues,
+        <<"negate">> => Negate
+    }),
+    Context =
+        ldclient_context:set(<<"attrToTest">>, ContextValue,
+            ldclient_context:new(<<"user-key">>)),
+    ldclient_clause:match_context(Clause, Context, null, null).
 
 %%====================================================================
 %% Tests
@@ -172,6 +191,55 @@ supports_nested_segments(_) ->
         ldclient_context:new(<<"user-key">>), mock_store, mock_client, []),
     true = meck:validate(mock_store).
 
+in_compares_numbers_by_value(_) ->
+    %% The numeric match is not the first clause value.
+    match = match_in_clause([<<"x">>, 98, 99], false, 99.0),
+    match = match_in_clause([<<"x">>, 98.0, 99.0], false, 99),
+    %% The context attribute is an array that contains the number.
+    match = match_in_clause([99], false, [1, 99.0]),
+    match = match_in_clause([99.0], false, [1, 99]),
+    no_match = match_in_clause([99], false, [1, 99.5]),
+    %% A negated clause negates the numeric match.
+    no_match = match_in_clause([99], true, 99.0),
+    no_match = match_in_clause([99.0], true, 99),
+    match = match_in_clause([99], true, 98.0).
+
+segment_rule_in_compares_numbers_by_value(_) ->
+    Segment = ldclient_segment:new(#{
+        <<"key">> => <<"numeric-segment">>,
+        <<"rules">> => [#{
+            <<"clauses">> => [#{
+                <<"attribute">> => <<"attrToTest">>,
+                <<"op">> => <<"in">>,
+                <<"values">> => [99]
+            }]
+        }],
+        <<"deleted">> => false
+    }),
+    meck:new(numeric_segment_store, [non_strict]),
+    meck:expect(numeric_segment_store, get, fun(mock_client, segments, Key) ->
+                                    [{Key, Segment}]
+                                 end),
+    ClauseWithSegment = #{
+        attribute => ldclient_attribute_reference:new(<<"key">>),
+        op => segmentMatch,
+        values => [<<"numeric-segment">>],
+        negate => false,
+        context_kind => <<"user">>
+    },
+    MatchingContext =
+        ldclient_context:set(<<"attrToTest">>, 99.0,
+            ldclient_context:new(<<"user-key">>)),
+    OtherContext =
+        ldclient_context:set(<<"attrToTest">>, 98.0,
+            ldclient_context:new(<<"user-key">>)),
+    match = ldclient_clause:match_context(ClauseWithSegment,
+        MatchingContext, numeric_segment_store, mock_client, []),
+    no_match = ldclient_clause:match_context(ClauseWithSegment,
+        OtherContext, numeric_segment_store, mock_client, []),
+    true = meck:validate(numeric_segment_store),
+    meck:unload(numeric_segment_store).
+
 check_operators(_) ->
     %% [[Operator, ContextValue, SegmentValue, Expected Result],]
     TestData = [
@@ -180,6 +248,12 @@ check_operators(_) ->
         [<<"in">>, 99.0001, 99.0001, match],
         [<<"in">>, 99, 99.0001, no_match],
         [<<"in">>, 99.0001, 99, no_match],
+        [<<"in">>, 99, 99.0, match],
+        [<<"in">>, 99.0, 99, match],
+        [<<"in">>, -5, -5.0, match],
+        [<<"in">>, -5.0, -5, match],
+        [<<"in">>, 0, -0.0, match],
+        [<<"in">>, 0.0, -0.0, match],
         [<<"lessThan">>, 99, 99.0001, match],
         [<<"lessThan">>, 99.0001, 99, no_match],
         [<<"lessThan">>, 99, 99, no_match],
@@ -219,6 +293,12 @@ check_operators(_) ->
         [<<"lessThanOrEqual">>, 99, <<"99">>, no_match],
         [<<"greaterThanOrEqual">>, <<"99">>, 99, no_match],
         [<<"greaterThanOrEqual">>, 99, <<"99">>, no_match],
+
+        %% mixed booleans and numbers
+        [<<"in">>, true, 1, no_match],
+        [<<"in">>, 1, true, no_match],
+        [<<"in">>, false, 0.0, no_match],
+        [<<"in">>, 0.0, false, no_match],
 
         %% regex
         [<<"matches">>, <<"hello world">>, <<"hello.*rld">>, match],
