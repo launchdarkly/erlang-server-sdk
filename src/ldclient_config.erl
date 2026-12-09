@@ -174,16 +174,8 @@
 
 -define(APPLICATION_DEFAULT_OPTIONS, undefined).
 
-%% Enable TLS 1.3 support for erlang 23 and higher.
-%% TLS 1.3 support stabilized during 22, but this implementation does not work in 22.0.
-%% To use TLS 1.3 with OTP 22, custom TLS options can be used.
--if(?OTP_RELEASE >= 23).
 -define(MAX_SUPPORTED_TLS_VERSION, 'tlsv1.3').
 -define(SUPPORTED_TLS_VERSIONS, ['tlsv1.2', 'tlsv1.3']).
--else.
--define(MAX_SUPPORTED_TLS_VERSION, 'tlsv1.2').
--define(SUPPORTED_TLS_VERSIONS, ['tlsv1.2']).
--endif.
 
 %%===================================================================
 %% API
@@ -347,29 +339,16 @@ get_event_schema() ->
     ?EVENT_SCHEMA.
 
 %% @doc Provide basic options for using TLS.
-%% This will try to use the a certificate store located at
-%% /etc/ssl/certs/ca-certificates.crt, but if that file
-%% does not exist, then it will use the bundled certifi store.
+%% The trusted certificates come from the certificate store of the operating
+%% system, through `public_key:cacerts_get/0'. The options verify the server
+%% certificate and host name, and allow up to 3 intermediate certificates.
+%% They enable TLS 1.2 and TLS 1.3. The cipher suites are the OTP default
+%% suites, without the TLS 1.2 suites that do not use ECDHE key exchange and
+%% without the suites that use SHA-1 for the MAC.
 %%
 %% @end
 -spec tls_basic_options() -> [ssl:tls_client_option()].
 tls_basic_options() ->
-    case erlang:list_to_integer(erlang:system_info(otp_release)) >= 25 of
-        true -> tls_basic_erlef_options();
-        false -> tls_basic_options(filelib:is_regular(?HTTP_DEFAULT_LINUX_CASTORE))
-    end.
-
-%% The public_key:cacerts_get function does not exist prior to OTP 25, so we
-%% need to ignore the warning when building code that will not be using it.
--dialyzer({no_missing_calls, tls_basic_erlef_options/0}).
-
-%% @doc Provide basic options for using TLS with the default OTP 25+.
-%% Follows the recommendations from the Erlang Security Working Group.
-%% https://erlef.github.io/security-wg/secure_coding_and_deployment_hardening/ssl
-%%
-%% @end
--spec tls_basic_erlef_options() -> [ssl:tls_client_option()].
-tls_basic_erlef_options() ->
     CaCerts = public_key:cacerts_get(),
     [
         {cacerts, CaCerts}
@@ -498,16 +477,6 @@ tls_base_options() ->
         {customize_hostname_check, [
             {match_fun, public_key:pkix_verify_hostname_match_fun(https)}
         ]}].
-
--spec tls_basic_options(CaStoreExists :: boolean()) -> [ssl:tls_client_option()].
-tls_basic_options(true) ->
-    tls_basic_linux_options();
-tls_basic_options(false) ->
-    ?LOG_WARNING("TLS options are falling back to using the certifi store.
-    This means the OS certificate store was not in the default location (/etc/ssl/certs/ca-certificates.crt).
-    Please specify a custom location. You can use tls_ca_certfile_options, or fully specify the tls_options.
-    You may see this warning in development on Mac/Windows.", #{domain => [ldclient]}),
-    tls_basic_certifi_options().
 
 -spec validate_tag_value(Value :: binary() | undefined) -> boolean().
 validate_tag_value(<<>>) -> false;
