@@ -1704,11 +1704,14 @@ an_idle_worker_hibernates_and_sends_the_next_batch(_) ->
 %% Helpers
 %%====================================================================
 
+%% A hibernated gen_server waits in erlang:hibernate/3 on OTP 27 and in
+%% gen_server:loop_hibernate/4 on OTP 28 and later.
 wait_until_hibernated(Pid, 0) ->
     ct:fail("Worker did not hibernate: ~p", [erlang:process_info(Pid, current_function)]);
 wait_until_hibernated(Pid, Retries) ->
     case erlang:process_info(Pid, current_function) of
-        {current_function, {erlang, hibernate, 3}} ->
+        {current_function, F} when F =:= {erlang, hibernate, 3};
+                                   F =:= {gen_server, loop_hibernate, 4} ->
             ok;
         _ ->
             timer:sleep(50),
