@@ -15,9 +15,6 @@
 
 %% Behavior callbacks
 -export([code_change/3, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
--if(?OTP_RELEASE < 25).
--export([format_status/2]).
--endif.
 
 %% API
 -export([
@@ -175,14 +172,6 @@ format_status(#{state := State} = Status) ->
     Status#{state => redact(State)};
 format_status(Status) ->
     Status.
-
--if(?OTP_RELEASE < 25).
-%% Before OTP 25, gen_server only calls format_status/2.
-format_status(normal, [_PDict, State]) ->
-    [{data, [{"State", redact(State)}]}];
-format_status(terminate, [_PDict, State]) ->
-    redact(State).
--endif.
 
 -spec redact(term()) -> term().
 redact(#{} = State) ->
