@@ -536,8 +536,8 @@ emits_flush_telemetry_once_after_retry(_) ->
         telemetry:detach(HandlerId)
     end.
 
-%% Offline instances must not buffer or send events, even though ingestion is
-%% now a cast handled asynchronously.
+%% Offline instances must not buffer or send events, although ingestion is a
+%% cast handled asynchronously.
 offline_instance_does_not_send(_) ->
     Tag = offline_events,
     register_collector(),
@@ -575,9 +575,8 @@ preserves_summary_when_shedding(_) ->
     #{<<"features">> := #{<<"abc">> := #{<<"counters">> := [Counter]}}} = Summary,
     3 = maps:get(<<"count">>, Counter).
 
-%% Permanent failures (for example 401/403) are dropped rather than retried
-%% forever, matching the previous SDK behaviour and avoiding an unbounded
-%% accumulation of retry timers.
+%% Permanent failures (for example 401/403) are dropped, not retried, so retry
+%% timers cannot accumulate without bound.
 permanent_failures_are_not_retried(_) ->
     Tag = permanent_failing,
     HandlerId = {?MODULE, permanent_failures_are_not_retried, self()},
@@ -665,8 +664,7 @@ default_pool_size(_) ->
     5 = ldclient_config:get_value(defaults, events_flush_workers).
 
 %% flush/1 opens the window and returns; it must not wait for the HTTP requests
-%% of the window to complete (the pre-pool contract), so a slow endpoint cannot
-%% block the caller.
+%% of the window to complete, so a slow endpoint cannot block the caller.
 flush_returns_without_waiting_for_delivery(_) ->
     Tag = slow_flush,
     register_collector(),
@@ -733,7 +731,7 @@ feature_requests_shed_when_inbox_full(_) ->
         telemetry:detach(HandlerId)
     end.
 
-%% With the default batch size a flush is one request, as before the pool.
+%% With the default batch size a flush is one request.
 flush_sends_one_payload_by_default(_) ->
     Tag = single_payload,
     register_collector(),
@@ -766,8 +764,7 @@ worker_exit_mid_batch_redispatches(_) ->
     SupName = ldclient_event_worker_sup:get_sup_name(Tag),
     wait_for_worker_count(SupName, 1, 100).
 
-%% Invalid pipeline options are replaced by their defaults instead of being
-%% passed through (a negative worker count used to spawn workers forever).
+%% Invalid pipeline options are replaced by their defaults, not passed through.
 invalid_options_fall_back_to_defaults(_) ->
     Tag = bad_options,
     10000 = ldclient_config:get_value(Tag, events_capacity),
@@ -782,7 +779,7 @@ invalid_options_fall_back_to_defaults(_) ->
     5 = length(supervisor:which_children(SupName)).
 
 %% Events dropped at capacity are reported with a single telemetry event (and a
-%% single log line) per flush window instead of one warning per event.
+%% single log line) per flush window, not with one warning per event.
 capacity_drops_reported_once_per_flush(_) ->
     Tag = summary_shedder,
     HandlerId = {?MODULE, capacity_drops_reported_once_per_flush, self()},

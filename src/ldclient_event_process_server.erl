@@ -39,8 +39,8 @@
 
 -define(TABLE_PREFIX, "event_process_state").
 
-%% A transient dispatch failure is retried exactly once (matching the SDK's
-%% existing contract); a permanent failure is not retried.
+%% A temporary dispatch failure is retried once, after this delay. A permanent
+%% failure is not retried.
 -define(RETRY_DELAY_MS, 1000).
 
 %% A worker that is idle for this long hibernates. Hibernation releases the

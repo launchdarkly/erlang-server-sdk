@@ -91,8 +91,8 @@
 -export_type([counter_value/0]).
 
 %% Key used to publish the caller-side admission counters for a tag. Callers
-%% read them (instead of calling into the event server) so that load can be
-%% shed before the server's mailbox grows.
+%% read them without a message to the event server, so that load can be shed
+%% before the server's mailbox grows.
 -define(COUNTERS_KEY, ldclient_event_server_counters).
 %% Counter slots: casts queued in the mailbox, and events the callers shed
 %% (discarded without casting them) since the last report.
@@ -231,8 +231,7 @@ init([Tag]) ->
     case maps:get(idle_workers, InitialState) of
         [] ->
             %% Without a single reporter nothing would ever be sent; fail loudly
-            %% (as the previous single-process pipeline did) instead of
-            %% accepting events into a pool that cannot deliver them.
+            %% instead of accepting events into a pool that cannot deliver them.
             _ = ldclient_event_buffer:delete(Buffer),
             %% Drops counted while this attempt ran would otherwise vanish with
             %% the counters.
@@ -403,9 +402,8 @@ add_event(_Tag, #{type := custom, context := Context, timestamp := Timestamp} = 
 add_raw_event(Event, Capacity, {Added, Count, Dropped, Cache}) when Count < Capacity ->
     {[Event|Added], Count + 1, Dropped, Cache};
 add_raw_event(_, _Capacity, {Added, Count, Dropped, Cache}) ->
-    %% Counted here and reported once per flush window (log line + telemetry)
-    %% instead of logging every dropped event, which flooded the log at high
-    %% evaluation rates.
+    %% Counted here and reported once per flush window (one log line and one
+    %% telemetry event), so that a high evaluation rate cannot flood the log.
     {Added, Count, Dropped + 1, Cache}.
 
 -spec add_feature_request_event(ldclient_event:event(), summary_event()) ->

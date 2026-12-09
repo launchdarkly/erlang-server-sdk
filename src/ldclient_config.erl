@@ -206,8 +206,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     EventsInboxCapacity = pos_integer_option(events_inbox_capacity, Options, EventsCapacity),
     EventsFlushWorkers = bounded_integer_option(events_flush_workers, Options, ?DEFAULT_EVENTS_FLUSH_WORKERS, ?MAX_EVENTS_FLUSH_WORKERS),
     EventsRequestTimeout = interval_option(events_request_timeout, Options, ?DEFAULT_EVENTS_REQUEST_TIMEOUT),
-    %% One payload per flush (the behaviour before the worker pool); only tests
-    %% split a flush into smaller requests.
+    %% One payload per flush. Only tests split a flush into smaller requests.
     EventsBatchSize = pos_integer_option(events_batch_size, Options, EventsCapacity),
     EventsHousekeepingInterval = interval_option(events_housekeeping_interval_ms, Options, ?DEFAULT_EVENTS_HOUSEKEEPING_INTERVAL),
     ContextKeysCapacity = pos_integer_option(context_keys_capacity, Options, ?DEFAULT_CONTEXT_KEYS_CAPACITY),
@@ -510,8 +509,8 @@ ensure_attribute_reference(Attribute) -> Attribute.
 %%===================================================================
 
 %% @doc Read an option that must be a positive integer; otherwise warn and use
-%% the default. Invalid pipeline sizes used to produce infinite loops at
-%% startup, so they are never passed through.
+%% the default. The pipeline uses these values as counts and bounds, so a value
+%% that is not a positive integer is never passed through.
 %% @private
 -spec pos_integer_option(Key :: atom(), Options :: map(), Default :: pos_integer()) -> pos_integer().
 pos_integer_option(Key, Options, Default) ->

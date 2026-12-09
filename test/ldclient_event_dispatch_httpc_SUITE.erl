@@ -169,8 +169,8 @@ handles_no_date_present(_) ->
 
 %% On the default httpc profile the manager queues up to five requests behind
 %% the one in flight on a keep-alive connection, so several reporter workers
-%% posting at once were served one after another. The instance profile reuses
-%% a connection only when it is idle.
+%% posting at once would be served one after another. The instance profile
+%% reuses a connection only when it is idle.
 requests_from_several_workers_run_in_parallel(_) ->
     {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}]),
     {ok, Port} = inet:port(Listen),

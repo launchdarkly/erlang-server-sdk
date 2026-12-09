@@ -4,10 +4,9 @@
 %% Tracks the canonical keys of contexts we have already sent an `index' event
 %% for, so repeated evaluations do not emit duplicate index events.
 %%
-%% This is backed by two generations of ETS sets rather than a process. The
-%% check-and-insert is a single atomic `ets:insert_new/2', so it never needs a
-%% message round-trip into another process, which was a serialization point on
-%% the event intake path.
+%% This is backed by two generations of ETS sets. The check-and-insert is a
+%% single atomic `ets:insert_new/2', so the event intake path sends no message
+%% to another process to check a context.
 %%
 %% Rotation is enforced on insert: as soon as the current generation reaches
 %% `context_keys_capacity' the previous generation is dropped and the current
