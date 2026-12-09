@@ -8,6 +8,56 @@
 %% their application. Consider using multiple instances only if you need to
 %% simultaneously access more than one environment. Do not start an instance
 %% every time you need to make a variation or other SDK call.
+%%
+%% == Analytics events ==
+%%
+%% Evaluations and the `identify' and `track' calls do not wait for the
+%% delivery of analytics events. The SDK buffers the events and sends them
+%% every `events_flush_interval' milliseconds. When the buffer holds
+%% `events_capacity' events, the SDK drops new full-fidelity events, but the
+%% summary event still counts their evaluations. When the SDK cannot accept
+%% events, for example because they arrive faster than it can process them,
+%% it discards new events of every kind. These are shed events.
+%%
+%% == Telemetry ==
+%%
+%% The SDK emits these `telemetry' events. The metadata of each event contains
+%% the instance `tag'. Durations are in native time units. Use
+%% `erlang:convert_time_unit/3' to convert them.
+%%
+%% <ul>
+%%   <li>`[ldclient, evaluation, stop]' - a flag evaluation completed.
+%%       Measurement: `duration'. Metadata: `flag_key' and `variation' (the
+%%       variation index, or `null').</li>
+%%   <li>`[ldclient, events, flush]' - the SDK delivered or discarded a batch
+%%       of events. Measurements: `count' (events in the batch), `size' (bytes
+%%       of the JSON payload) and `duration' (the time to deliver the batch,
+%%       retries included). Metadata: `outcome' (`succeeded' or `failed') and,
+%%       after an HTTP error response, `status_code'. The SDK does not send a
+%%       `failed' batch again.</li>
+%%   <li>`[ldclient, events, published]' - the SDK delivered a batch of
+%%       events. Measurement: `count'.</li>
+%%   <li>`[ldclient, events, send_error]' - an attempt to deliver a batch
+%%       failed. Measurement: `count' (`1'). Metadata: `type' (`temporary',
+%%       `permanent' or `worker_exit') and, after an HTTP error response,
+%%       `status_code'.</li>
+%%   <li>`[ldclient, events, dropped]' - the number of events that the SDK
+%%       discarded before delivery since the previous report, one report for
+%%       each `reason'. Measurement: `count'. Metadata: `reason', which is
+%%       `capacity' (the buffer was full, and the summary still counts the
+%%       evaluations) or `unencodable' (the event could not be encoded as
+%%       JSON).</li>
+%%   <li>`[ldclient, events, shed]' - the number of shed events since the
+%%       previous report. Measurement: `count'. The summary does not count
+%%       the evaluations among them, and `dropped' does not include
+%%       them.</li>
+%%   <li>`[ldclient, events, flush_skipped]' - a flush found all delivery
+%%       workers busy. The flush runs when a worker is free. Measurement:
+%%       `count' (`1').</li>
+%%   <li>`[ldclient, events, pool_size]' - the number of delivery workers
+%%       changed. Measurement: `workers'. Metadata: `direction' (`initial',
+%%       `up' or `down').</li>
+%% </ul>
 %% @end
 %%-------------------------------------------------------------------
 
@@ -70,119 +120,10 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %%
 %% Specify both custom client name and options when starting the client.
 %%
-%% == Analytics events ==
-%%
-%% Event ingestion is non-blocking: flag evaluations hand events to the SDK
-%% without waiting on the analytics pipeline. Buffered events are dispatched by
-%% a fixed pool of five reporter workers, so at most five requests to the
-%% events endpoint are in flight at once, as in the other server-side SDKs. A
-%% flush that finds every worker busy is deferred and runs as soon as a worker
-%% is free, with its events kept in the buffer meanwhile (the one waiting
-%% payload of the Go and Java SDKs; Python, Ruby and .NET skip to the next
-%% interval).
-%%
-%% Each request to the events endpoint times out after 30 seconds, counting
-%% the upload of the payload and the response; a timeout is a temporary
-%% failure, retried once, so a stalled endpoint cannot pin a worker. A
-%% connection whose peer stopped reading is reset and released when the
-%% request times out (within about 5 seconds for TLS) instead of lingering
-%% with the unsent body, and a request still uploading its body at that point
-%% is cut off too. A full payload at the default capacity is in the order of a
-%% megabyte, so only a very slow link comes near the limit.
-%%
-%% The following options tune this pipeline (defaults shown in parentheses):
-%%
-%% <ul>
-%%   <li>`events_capacity' (`10000') - maximum number of full-fidelity events
-%%       held in the buffer before new events are dropped. It also bounds the
-%%       number of events waiting for the event server to process them: once
-%%       that many are queued, callers shed new events of every kind (see
-%%       `[ldclient, events, shed]'), as the input queue of the other SDKs
-%%       does. Below that bound every evaluation is counted in the summary
-%%       event even while full-fidelity events are dropped.</li>
-%%   <li>`events_flush_interval' (`30000') - how often, in milliseconds,
-%%       buffered events are handed to the reporter pool.</li>
-%%   <li>`events_dispatcher' (`ldclient_event_dispatch_httpc') - module
-%%       implementing the `ldclient_event_dispatch' behaviour.</li>
-%% </ul>
-%%
-%% == Telemetry ==
-%%
-%% The SDK emits `telemetry' events (beam-telemetry) from the analytics
-%% pipeline. The metadata of every event contains the instance `tag'.
-%%
-%% <ul>
-%%   <li>`[ldclient, events, flush]' - emitted once per delivery attempt of a
-%%       batch, after the attempt (including its retry) has completed.
-%%       Measurements `count' (events in the batch, a summary counting as
-%%       one), `size' (bytes of the encoded payload before compression) and
-%%       `duration' (native time units from the first attempt to resolution);
-%%       metadata contains the `outcome' (`succeeded' or `failed') and, when
-%%       the last response was an HTTP error, its `status_code'. A `failed'
-%%       batch has been discarded.</li>
-%%   <li>`[ldclient, events, dropped]' - emitted at every flush (including one
-%%       that is deferred or finds nothing to send) and at shutdown, for each
-%%       `reason' with a non-zero count since the previous report; measurement
-%%       `count' is the number of events discarded before delivery. Reasons:
-%%       `capacity' (full-fidelity events dropped because
-%%       the buffer was at `events_capacity'; their evaluations are still in
-%%       the summary) and `unencodable' (events left out of a
-%%       request because they could not be formatted for delivery or encoded
-%%       as JSON; emitted by the worker while it prepares a batch). Shed
-%%       events are not included.</li>
-%%   <li>`[ldclient, events, shed]' - emitted at every flush and at shutdown
-%%       when callers shed events since the previous report; measurement
-%%       `count' is the number of events the callers discarded without sending
-%%       them to the event server, because it already had `events_capacity'
-%%       events waiting (events are produced faster than it can process them)
-%%       or because it was starting or restarting. Evaluations among them are
-%%       missing from the summary. They are not counted in `dropped'.</li>
-%%   <li>`[ldclient, events, published]' - emitted when a batch is successfully
-%%       delivered. Measurement `count' (number of events in the batch).</li>
-%%   <li>`[ldclient, events, send_error]' - emitted for every failed delivery
-%%       attempt. Measurement `count' (`1'); metadata contains the failure
-%%       `type' (`temporary', `permanent', or `worker_exit' when a batch was
-%%       lost because its worker exited twice) and, for an HTTP error
-%%       response, its `status_code'.</li>
-%%   <li>`[ldclient, events, pool_size]' - emitted once at startup and
-%%       whenever the number of live workers changes. Measurement `workers' is the
-%%       absolute pool size; metadata contains the `direction' of the change
-%%       (`initial', `up' or `down'). Suitable for a gauge metric.</li>
-%%   <li>`[ldclient, events, flush_skipped]' - emitted when a flush finds every
-%%       reporter worker still busy with a previous request; the flush is
-%%       deferred and runs as soon as a worker is free. Measurement `count' is
-%%       `1'.</li>
-%%   <li>`[ldclient, evaluation, stop]' - emitted after each flag evaluation.
-%%       Measurement `duration' (native time units, the same convention as
-%%       `telemetry:span/3'); metadata contains the evaluated `flag_key' and
-%%       the resulting `variation' index (or `null'). Suitable for a duration
-%%       histogram or for building a trace span.</li>
-%% </ul>
-%%
-%% The `flush' and `dropped' events carry what the LaunchDarkly OpenTelemetry
-%% metrics specification derives from its `eventFlushCompleted' hook, so a
-%% handler can record its instruments without the SDK depending on
-%% OpenTelemetry: `launchdarkly.sdk.events.flushes' (1 per `flush', with the
-%% `outcome'), `events.batch.size' (`count'), `events.flush.duration'
-%% (`duration', converted from native units to seconds with
-%% `erlang:convert_time_unit/3'), `events.sent' and `events.sent.size'
-%% (`count' and `size' of a `succeeded' flush), `events.failed' (`count' of a
-%% `failed' flush) and `events.dropped' (`count' of every `dropped' event;
-%% `unencodable' is not a buffer-full drop and may be left out). The
-%% specification has no instrument for `shed'. On a `failed'
-%% flush, `events.failed' and `events.flushes' carry `error.type' (the
-%% `status_code' as a string, or `"_OTHER"' when there is none) and
-%% `http.response.status_code' (the `status_code', when present). The
-%% `outcome' values are the specification's.
-%%
-%% == Errors ==
-%%
 %% Returns `{error, already_started, Pid}' when an instance with this tag is
-%% running (`{error, already_started, restarting}' while its supervisor is
-%% restarting it), and `{error, start_failed, Reason}' when the instance's
-%% processes could not be started (for example because no event reporter
-%% worker could start); nothing of the instance is left behind in that case.
-%%
+%% running, and `{error, already_started, restarting}' while the instance
+%% restarts. Returns `{error, start_failed, Reason}' when the instance cannot
+%% start. In that case no part of the instance stays running.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.

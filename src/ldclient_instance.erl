@@ -22,8 +22,8 @@
     %% Maximum number of full-fidelity events held in the in-memory buffer
     %% before new events are dropped. Defaults to 10000.
     events_flush_interval => pos_integer(),
-    %% How often, in milliseconds, buffered events are handed to the reporter
-    %% pool. Defaults to 30000.
+    %% How often, in milliseconds, the SDK sends the buffered events.
+    %% Defaults to 30000.
     events_dispatcher => atom(),
     %% Module implementing the `ldclient_event_dispatch' behaviour used to
     %% deliver event batches. Defaults to `ldclient_event_dispatch_httpc'.
