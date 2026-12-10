@@ -1,0 +1,91 @@
+name: Nightly contract tests
+
+# Runs the contract test suite that PR CI runs (.github/actions/ci), with the
+# harness's long-running tests enabled. Those tests are too slow for every pull
+# request.
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # every day at 04:00 UTC
+  workflow_dispatch:
+
+jobs:
+  contract-tests:
+    name: contract tests (OTP ${{ matrix.versions.otp }}, harness v2)
+    runs-on: ubuntu-24.04
+
+    # Every SDK's nightly contract test jobs use the same 180-minute limit. It
+    # leaves headroom for a regression that makes scenarios burn their full
+    # timeouts instead of returning early, while staying well under the 6-hour
+    # default.
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      # The same OTP and rebar3 versions as ci.yml, which runs the contract
+      # tests once per version. install-erlang reads matrix.versions.rebar
+      # directly, so the matrix keeps the same shape.
+      matrix:
+        versions:
+          - { otp: "27.3.2", rebar: "bde4b54248d16280b2c70a244aca3bb7566e2033" } # rebar 3.23.0
+          - { otp: "29.1.3", rebar: "183065cc3f7ec5a9d9d4936f7e1df6246178df40" } # rebar 3.28.0
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Erlang and rebar3
+        uses: ./.github/actions/install-erlang
+        with:
+          otp_version: ${{ matrix.versions.otp }}
+          rebar_version: ${{ matrix.versions.rebar }}
+
+      - run: make compile
+
+      # The persistent-data-store-redis tests need Redis on localhost:6379.
+      - uses: supercharge/redis-github-action@bc274cb7238cd63a45029db04ee48c07a72609fd
+
+      - run: make build-contract-tests
+
+      - name: Start contract test service
+        run: make start-contract-test-service-bg
+
+      - name: Create JUnit output directory
+        run: mkdir -p junit
+
+      - name: Run contract tests (with long-running tests)
+        uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
+        with:
+          test_service_port: 8000
+          token: ${{ secrets.GITHUB_TOKEN }}
+          debug_logging: "true"
+          extra_params: "-enable-long-running-tests --skip-from=./test-service/testharness-suppressions.txt -junit junit/contract-tests-otp-${{ matrix.versions.otp }}.xml"
+
+      - name: Upload contract test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-test-results-otp-${{ matrix.versions.otp }}
+          path: junit/
+          if-no-files-found: warn
+
+      # The release's daemon mode runs the service under run_erl, which writes
+      # its console output to the release's log directory.
+      - name: Upload contract test service log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-test-service-log-otp-${{ matrix.versions.otp }}
+          path: test-service/_build/prod/rel/ts/log/
+          if-no-files-found: warn
+
+  notify-failure:
+    needs: [contract-tests]
+    # Any result other than a clean pass, so a timeout or cancellation also
+    # notifies. failure() alone misses those.
+    if: ${{ always() && needs.contract-tests.result != 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: launchdarkly/gh-actions/actions/notify-workflow-failure@notify-workflow-failure/v0.1.0
+        with:
+          token: ${{ secrets.SLACK_APP_TOKEN }}
+          channel: "#sdks-erlang"
