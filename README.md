@@ -10,11 +10,13 @@
 
 ## Supported Erlang/OTP versions
 
-While this version of the LaunchDarkly SDK requires Erlang/OTP 24 or later, you should use the latest patched version of a supported Erlang/OTP release.
+While this version of the LaunchDarkly SDK requires Erlang/OTP 27 or later, you should use the latest patched version of a supported Erlang/OTP release.
 
 ## Getting started
 
 Refer to the [SDK reference guide](https://docs.launchdarkly.com/sdk/server-side/erlang) for instructions on getting started with using the SDK.
+
+To upgrade from 3.x to 4.0, read the [migration guide](MIGRATING.md).
 
 ## Learn more
 

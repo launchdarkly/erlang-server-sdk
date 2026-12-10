@@ -61,6 +61,33 @@
     events_capacity => pos_integer(),
     events_flush_interval => pos_integer(),
     events_dispatcher => atom(),
+    events_inbox_capacity => pos_integer(),
+    %% Internal, not a public option: number of queued (not yet processed)
+    %% casts at which callers shed every event, including feature requests.
+    %% Bounds the event server mailbox. Tied to `events_capacity', as the input
+    %% queue of the other SDKs is; read from the options only so that tests
+    %% can set it.
+    events_request_timeout => pos_integer(),
+    %% Internal, not a public option: milliseconds a reporter worker allows
+    %% for a request to the events endpoint (upload and response) before
+    %% treating it as a temporary failure. Fixed at 30000, like the stream read
+    %% timeout; read from the options only so that tests can shorten it.
+    events_flush_workers => pos_integer(),
+    %% Internal, not a public option: number of reporter workers, i.e. the
+    %% maximum number of concurrent requests to the events endpoint. Fixed at
+    %% 5, as in the other SDKs (at most 1024); read from the options only so
+    %% that tests can change the pool size. A flush that finds every worker
+    %% busy is deferred until one is free.
+    events_batch_size => pos_integer(),
+    %% Internal, not a public option: maximum number of events dispatched per
+    %% worker request. Tied to `events_capacity', so a flush is one request,
+    %% as in the other SDKs; read from the options only so that tests can
+    %% split a flush across workers.
+    events_housekeeping_interval_ms => pos_integer(),
+    %% Internal, not a public option: how often, in milliseconds, the event
+    %% server clamps its queue counter to its mailbox length and retries worker
+    %% starts that failed. Fixed at 1000; read from the options only so that
+    %% tests can shorten or suppress the tick.
     context_keys_capacity => pos_integer(),
     private_attributes => private_attributes(),
     stream => boolean(),
@@ -104,6 +131,13 @@
 -define(DEFAULT_EVENTS_CAPACITY, 10000).
 -define(DEFAULT_EVENTS_FLUSH_INTERVAL, 30000).
 -define(DEFAULT_EVENTS_DISPATCHER, ldclient_event_dispatch_httpc).
+-define(DEFAULT_EVENTS_FLUSH_WORKERS, 5).
+%% Upper bound for `events_flush_workers'.
+-define(MAX_EVENTS_FLUSH_WORKERS, 1024).
+-define(DEFAULT_EVENTS_REQUEST_TIMEOUT, 30000).
+%% Largest millisecond interval accepted for timers and request timeouts.
+-define(MAX_INTERVAL_MS, 16#FFFFFFFF).
+-define(DEFAULT_EVENTS_HOUSEKEEPING_INTERVAL, 1000).
 -define(DEFAULT_CONTEXT_KEYS_CAPACITY, 1000).
 -define(DEFAULT_PRIVATE_ATTRIBUTES, []).
 -define(DEFAULT_STREAM, true).
@@ -140,16 +174,8 @@
 
 -define(APPLICATION_DEFAULT_OPTIONS, undefined).
 
-%% Enable TLS 1.3 support for erlang 23 and higher.
-%% TLS 1.3 support stabilized during 22, but this implementation does not work in 22.0.
-%% To use TLS 1.3 with OTP 22, custom TLS options can be used.
--if(?OTP_RELEASE >= 23).
 -define(MAX_SUPPORTED_TLS_VERSION, 'tlsv1.3').
 -define(SUPPORTED_TLS_VERSIONS, ['tlsv1.2', 'tlsv1.3']).
--else.
--define(MAX_SUPPORTED_TLS_VERSION, 'tlsv1.2').
--define(SUPPORTED_TLS_VERSIONS, ['tlsv1.2']).
--endif.
 
 %%===================================================================
 %% API
@@ -174,10 +200,16 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     EventsUri = string:trim(maps:get(events_uri, Options, ?DEFAULT_EVENTS_URI), trailing, "/"),
     StreamUri = string:trim(maps:get(stream_uri, Options, ?DEFAULT_STREAM_URI), trailing, "/"),
     FeatureStore = maps:get(feature_store, Options, ?DEFAULT_FEATURE_STORE),
-    EventsCapacity = maps:get(events_capacity, Options, ?DEFAULT_EVENTS_CAPACITY),
-    EventsFlushInterval = maps:get(events_flush_interval, Options, ?DEFAULT_EVENTS_FLUSH_INTERVAL),
+    EventsCapacity = pos_integer_option(events_capacity, Options, ?DEFAULT_EVENTS_CAPACITY),
+    EventsFlushInterval = interval_option(events_flush_interval, Options, ?DEFAULT_EVENTS_FLUSH_INTERVAL),
     EventsDispatcher = maps:get(events_dispatcher, Options, ?DEFAULT_EVENTS_DISPATCHER),
-    ContextKeysCapacity = maps:get(context_keys_capacity, Options, ?DEFAULT_CONTEXT_KEYS_CAPACITY),
+    EventsInboxCapacity = pos_integer_option(events_inbox_capacity, Options, EventsCapacity),
+    EventsFlushWorkers = bounded_integer_option(events_flush_workers, Options, ?DEFAULT_EVENTS_FLUSH_WORKERS, ?MAX_EVENTS_FLUSH_WORKERS),
+    EventsRequestTimeout = interval_option(events_request_timeout, Options, ?DEFAULT_EVENTS_REQUEST_TIMEOUT),
+    %% One payload per flush. Only tests split a flush into smaller requests.
+    EventsBatchSize = pos_integer_option(events_batch_size, Options, EventsCapacity),
+    EventsHousekeepingInterval = interval_option(events_housekeeping_interval_ms, Options, ?DEFAULT_EVENTS_HOUSEKEEPING_INTERVAL),
+    ContextKeysCapacity = pos_integer_option(context_keys_capacity, Options, ?DEFAULT_CONTEXT_KEYS_CAPACITY),
     PrivateAttributes = maps:get(private_attributes, Options, ?DEFAULT_PRIVATE_ATTRIBUTES),
     Stream = maps:get(stream, Options, ?DEFAULT_STREAM),
     PollingUpdateRequestor = maps:get(polling_update_requestor, Options, ?DEFAULT_POLLING_UPDATE_REQUESTOR),
@@ -223,6 +255,11 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
         events_capacity => EventsCapacity,
         events_flush_interval => EventsFlushInterval,
         events_dispatcher => EventsDispatcher,
+        events_inbox_capacity => EventsInboxCapacity,
+        events_request_timeout => EventsRequestTimeout,
+        events_flush_workers => EventsFlushWorkers,
+        events_batch_size => EventsBatchSize,
+        events_housekeeping_interval_ms => EventsHousekeepingInterval,
         context_keys_capacity => ContextKeysCapacity,
         private_attributes => parse_private_attributes(PrivateAttributes),
         stream => Stream,
@@ -301,29 +338,16 @@ get_event_schema() ->
     ?EVENT_SCHEMA.
 
 %% @doc Provide basic options for using TLS.
-%% This will try to use the a certificate store located at
-%% /etc/ssl/certs/ca-certificates.crt, but if that file
-%% does not exist, then it will use the bundled certifi store.
+%% The trusted certificates come from the certificate store of the operating
+%% system, through `public_key:cacerts_get/0'. The options verify the server
+%% certificate and host name, and allow up to 3 intermediate certificates.
+%% They enable TLS 1.2 and TLS 1.3. The cipher suites are the OTP default
+%% suites, without the TLS 1.2 suites that do not use ECDHE key exchange and
+%% without the suites that use SHA-1 for the MAC.
 %%
 %% @end
 -spec tls_basic_options() -> [ssl:tls_client_option()].
 tls_basic_options() ->
-    case erlang:list_to_integer(erlang:system_info(otp_release)) >= 25 of
-        true -> tls_basic_erlef_options();
-        false -> tls_basic_options(filelib:is_regular(?HTTP_DEFAULT_LINUX_CASTORE))
-    end.
-
-%% The public_key:cacerts_get function does not exist prior to OTP 25, so we
-%% need to ignore the warning when building code that will not be using it.
--dialyzer({no_missing_calls, tls_basic_erlef_options/0}).
-
-%% @doc Provide basic options for using TLS with the default OTP 25+.
-%% Follows the recommendations from the Erlang Security Working Group.
-%% https://erlef.github.io/security-wg/secure_coding_and_deployment_hardening/ssl
-%%
-%% @end
--spec tls_basic_erlef_options() -> [ssl:tls_client_option()].
-tls_basic_erlef_options() ->
     CaCerts = public_key:cacerts_get(),
     [
         {cacerts, CaCerts}
@@ -453,16 +477,6 @@ tls_base_options() ->
             {match_fun, public_key:pkix_verify_hostname_match_fun(https)}
         ]}].
 
--spec tls_basic_options(CaStoreExists :: boolean()) -> [ssl:tls_client_option()].
-tls_basic_options(true) ->
-    tls_basic_linux_options();
-tls_basic_options(false) ->
-    ?LOG_WARNING("TLS options are falling back to using the certifi store.
-    This means the OS certificate store was not in the default location (/etc/ssl/certs/ca-certificates.crt).
-    Please specify a custom location. You can use tls_ca_certfile_options, or fully specify the tls_options.
-    You may see this warning in development on Mac/Windows.", #{domain => [ldclient]}),
-    tls_basic_certifi_options().
-
 -spec validate_tag_value(Value :: binary() | undefined) -> boolean().
 validate_tag_value(<<>>) -> false;
 validate_tag_value(Value) when is_binary(Value) -> (byte_size(Value) =< 64) and valid_tag_chars(Value, true).
@@ -489,3 +503,45 @@ parse_private_attributes(Attributes) -> lists:map(fun ensure_attribute_reference
     ldclient_attribute_reference:attribute_reference().
 ensure_attribute_reference(Attribute) when is_binary(Attribute) -> ldclient_attribute_reference:new(Attribute);
 ensure_attribute_reference(Attribute) -> Attribute.
+
+%%===================================================================
+%% Option validation
+%%===================================================================
+
+%% @doc Read an option that must be a positive integer; otherwise warn and use
+%% the default. The pipeline uses these values as counts and bounds, so a value
+%% that is not a positive integer is never passed through.
+%% @private
+-spec pos_integer_option(Key :: atom(), Options :: map(), Default :: pos_integer()) -> pos_integer().
+pos_integer_option(Key, Options, Default) ->
+    case maps:get(Key, Options, Default) of
+        Value when is_integer(Value), Value >= 1 -> Value;
+        Invalid -> warn_invalid_option(Key, Invalid, Default), Default
+    end.
+
+%%% @doc Read a millisecond interval or timeout: a positive integer no larger
+%% than `?MAX_INTERVAL_MS' (about 49 days). Larger values are not usable as
+%% timer or request timeouts (`erlang:send_after/3' raises on them and httpc
+%% never answers), so they fall back to the default with a warning.
+%% @private
+-spec interval_option(Key :: atom(), Options :: map(), Default :: pos_integer()) -> pos_integer().
+interval_option(Key, Options, Default) ->
+    case maps:get(Key, Options, Default) of
+        Value when is_integer(Value), Value >= 1, Value =< ?MAX_INTERVAL_MS -> Value;
+        Invalid -> warn_invalid_option(Key, Invalid, Default), Default
+    end.
+
+%%% @doc Read an option that must be an integer in `[1, Max]'; otherwise warn and
+%% use the default.
+%% @private
+-spec bounded_integer_option(Key :: atom(), Options :: map(), Default :: pos_integer(), Max :: pos_integer()) -> pos_integer().
+bounded_integer_option(Key, Options, Default, Max) ->
+    case maps:get(Key, Options, Default) of
+        Value when is_integer(Value), Value >= 1, Value =< Max -> Value;
+        Invalid -> warn_invalid_option(Key, Invalid, Default), Default
+    end.
+
+-spec warn_invalid_option(atom(), term(), term()) -> ok.
+warn_invalid_option(Key, Value, Default) ->
+    ?LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default], #{domain => [ldclient]}),
+    ok.

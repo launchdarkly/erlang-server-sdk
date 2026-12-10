@@ -4,11 +4,11 @@ inputs:
   otp_version:
     description: 'The OTP version to install'
     required: false
-    default: '25.3.2.19'
+    default: '27.3.2'
   rebar_version:
     description: 'The rebar3 version to install'
     required: false
-    default: '174fd9070195443d693d444ecd1f2b7aa91661fe' # 3.18.0
+    default: 'bde4b54248d16280b2c70a244aca3bb7566e2033' # 3.23.0
 runs:
   using: "composite"
   steps:

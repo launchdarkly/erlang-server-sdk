@@ -8,6 +8,56 @@
 %% their application. Consider using multiple instances only if you need to
 %% simultaneously access more than one environment. Do not start an instance
 %% every time you need to make a variation or other SDK call.
+%%
+%% == Analytics events ==
+%%
+%% Evaluations and the `identify' and `track' calls do not wait for the
+%% delivery of analytics events. The SDK buffers the events and sends them
+%% every `events_flush_interval' milliseconds. When the buffer holds
+%% `events_capacity' events, the SDK drops new full-fidelity events, but the
+%% summary event still counts their evaluations. When the SDK cannot accept
+%% events, for example because they arrive faster than it can process them,
+%% it discards new events of every kind. These are shed events.
+%%
+%% == Telemetry ==
+%%
+%% The SDK emits these `telemetry' events. The metadata of each event contains
+%% the instance `tag'. Durations are in native time units. Use
+%% `erlang:convert_time_unit/3' to convert them.
+%%
+%% <ul>
+%%   <li>`[ldclient, evaluation, stop]' - a flag evaluation completed.
+%%       Measurement: `duration'. Metadata: `flag_key' and `variation' (the
+%%       variation index, or `null').</li>
+%%   <li>`[ldclient, events, flush]' - the SDK delivered or discarded a batch
+%%       of events. Measurements: `count' (events in the batch), `size' (bytes
+%%       of the JSON payload) and `duration' (the time to deliver the batch,
+%%       retries included). Metadata: `outcome' (`succeeded' or `failed') and,
+%%       after an HTTP error response, `status_code'. The SDK does not send a
+%%       `failed' batch again.</li>
+%%   <li>`[ldclient, events, published]' - the SDK delivered a batch of
+%%       events. Measurement: `count'.</li>
+%%   <li>`[ldclient, events, send_error]' - an attempt to deliver a batch
+%%       failed. Measurement: `count' (`1'). Metadata: `type' (`temporary',
+%%       `permanent' or `worker_exit') and, after an HTTP error response,
+%%       `status_code'.</li>
+%%   <li>`[ldclient, events, dropped]' - the number of events that the SDK
+%%       discarded before delivery since the previous report, one report for
+%%       each `reason'. Measurement: `count'. Metadata: `reason', which is
+%%       `capacity' (the buffer was full, and the summary still counts the
+%%       evaluations) or `unencodable' (the event could not be encoded as
+%%       JSON).</li>
+%%   <li>`[ldclient, events, shed]' - the number of shed events since the
+%%       previous report. Measurement: `count'. The summary does not count
+%%       the evaluations among them, and `dropped' does not include
+%%       them.</li>
+%%   <li>`[ldclient, events, flush_skipped]' - a flush found all delivery
+%%       workers busy. The flush runs when a worker is free. Measurement:
+%%       `count' (`1').</li>
+%%   <li>`[ldclient, events, pool_size]' - the number of delivery workers
+%%       changed. Measurement: `workers'. Metadata: `direction' (`initial',
+%%       `up' or `down').</li>
+%% </ul>
 %% @end
 %%-------------------------------------------------------------------
 
@@ -71,6 +121,11 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% @doc Start client with custom name and options
 %%
 %% Specify both custom client name and options when starting the client.
+%%
+%% Returns `{error, already_started, Pid}' when an instance with this tag is
+%% running, and `{error, already_started, restarting}' while the instance
+%% restarts. Returns `{error, start_failed, Reason}' when the instance cannot
+%% start. In that case no part of the instance stays running.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.
@@ -145,7 +200,9 @@ variation(FlagKey, Context, DefaultValue) when is_binary(FlagKey), is_map(Contex
     ldclient_eval:result_value().
 variation(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), is_map(Context) ->
     % Get evaluation result detail
-    {{_Index, Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    Start = erlang:monotonic_time(),
+    {{Index, Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    ok = emit_evaluation_event(Tag, FlagKey, Index, erlang:monotonic_time() - Start),
     % Send events
     SendEventsFun = fun(Event) -> ldclient_event_server:add_event(Tag, Event, #{}) end,
     lists:foreach(SendEventsFun, Events),
@@ -173,7 +230,9 @@ variation_detail(FlagKey, Context, DefaultValue) when is_binary(FlagKey), is_map
     ldclient_eval:detail().
 variation_detail(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), is_map(Context) ->
     % Get evaluation result detail
-    {Detail, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    Start = erlang:monotonic_time(),
+    {Detail = {Index, _Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    ok = emit_evaluation_event(Tag, FlagKey, Index, erlang:monotonic_time() - Start),
     % Send events
     SendEventsFun = fun(Event) -> ldclient_event_server:add_event(Tag, Event, #{include_reasons => true}) end,
     lists:foreach(SendEventsFun, Events),
@@ -327,3 +386,21 @@ when_is_valid_context(Context, AllowEmptyKey, Fun) ->
         true -> Fun();
         false -> ok
     end.
+
+%% @doc Emit the flag evaluation timing event.
+%%
+%% `Duration' is in native time units, the same convention as `telemetry:span/3'.
+%% @private
+%% @end
+-spec emit_evaluation_event(
+    Tag :: atom(),
+    FlagKey :: binary(),
+    VariationIndex :: non_neg_integer() | null,
+    Duration :: integer()
+) -> ok.
+emit_evaluation_event(Tag, FlagKey, VariationIndex, Duration) ->
+    telemetry:execute(
+        [ldclient, evaluation, stop],
+        #{duration => Duration},
+        #{tag => Tag, flag_key => FlagKey, variation => VariationIndex}
+    ).
