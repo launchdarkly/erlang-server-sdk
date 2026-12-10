@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.13.2](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.1...v3.13.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* match numeric values by value in the in operator ([#241](https://github.com/launchdarkly/erlang-server-sdk/issues/241)) ([3e32f55](https://github.com/launchdarkly/erlang-server-sdk/commit/3e32f55d679e095e09ddb35396b9c8d88a091674))
+
 ## [3.13.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.0...v3.13.1) (2026-12-01)
 
 
