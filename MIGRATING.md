@@ -4,6 +4,35 @@ This guide explains the changes in each major version of the LaunchDarkly Server
 
 ## Migrating from 3.x to 4.0
 
+### Understanding changes to Erlang/OTP support
+
+**Version 4.0 requires Erlang/OTP 27 or later.** Version 3.x requires Erlang/OTP 24 or later. If your application runs on Erlang/OTP 26 or earlier, upgrade Erlang/OTP before you upgrade the SDK, or continue to use 3.x.
+
+#### Why this is a major version
+
+The SDK uses gun for its streaming connection to LaunchDarkly, and gun uses cowlib. Starting with gun 2.6.0 and cowlib 2.20.0, these libraries require Erlang/OTP 27. To support older Erlang/OTP releases, 3.x kept these libraries at older versions. Version 4.0 removes these limits and the code that supported Erlang/OTP 26 and earlier ([#239](https://github.com/launchdarkly/erlang-server-sdk/issues/239)). An application that cannot upgrade Erlang/OTP cannot use 4.0, so the change is in a major version.
+
+#### Building on an older Erlang/OTP release
+
+On Erlang/OTP 26 or earlier, the build of an application that uses 4.0 fails. rebar3 stops before it compiles anything:
+
+```
+===> OTP release 27 or later is required by ldclient. Version in use: 25.3.2.21
+```
+
+Mix stops when it compiles cowlib, with a syntax error in a cowlib module, for example:
+
+```
+===> Compiling src/cow_capsule.erl failed
+src/cow_capsule.erl:67:3: syntax error before: '{'
+```
+
+#### Understanding changes to `tls_basic_options/0`
+
+`ldclient_config:tls_basic_options/0` now always gets the trusted certificates from the operating system, through `public_key:cacerts_get/0`. On Erlang/OTP 25 and later, 3.x already did this. On Erlang/OTP 24, 3.x read `/etc/ssl/certs/ca-certificates.crt`, or used the certifi store that comes with the SDK when that file did not exist.
+
+If you upgrade from Erlang/OTP 24 and use `tls_basic_options/0`, make sure that Erlang/OTP can find the certificate store of the operating system. If it cannot, for example in a container image without CA certificates, `tls_basic_options/0` raises an error. To use a certificate file, call `ldclient_config:tls_ca_certfile_options/1` with the path of the file. To use the certifi store, call `ldclient_config:tls_basic_certifi_options/0`.
+
 ### Understanding changes to logging
 
 **Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different.
@@ -98,6 +127,111 @@ A handler filter does not change the log level. To send the SDK's informational 
 #### Replacing an `error_logger` report handler
 
 If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the domain filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
+
+### Understanding changes to `start_instance` return values
+
+**In 4.0, `ldclient:start_instance/1,2,3` returns an error tuple in two cases where 3.x raised an error in the calling process** ([#202](https://github.com/launchdarkly/erlang-server-sdk/issues/202)).
+
+| Situation | 3.x | 4.0 |
+|---|---|---|
+| The instance starts. | `ok` | `ok` |
+| An instance with this tag is running. | `{error, already_started, Pid}` | `{error, already_started, Pid}` |
+| An instance with this tag exists, but it is restarting. | Raises `{case_clause, {error, already_present}}` | `{error, already_started, restarting}` |
+| The instance cannot start. | Raises `{case_clause, {error, Reason}}` | `{error, start_failed, Reason}` |
+
+An instance is restarting when its supervisor stopped and the SDK has not started it again yet, for example because an attempt to start it failed. When 4.0 returns `{error, start_failed, Reason}`, no part of the instance stays running. You can call `start_instance` again after you correct the cause.
+
+#### Why this is a major version
+
+Code that matches the result of `start_instance` can fail on the new values:
+
+* In 3.x, the third element of `{error, already_started, _}` is always a pid. In 4.0, it can be the atom `restarting`. Code that uses it as a pid does not work. For example, `link(restarting)` raises `badarg`, and `erlang:monitor(process, restarting)` immediately sends a `'DOWN'` message with the reason `noproc`, as if the instance had stopped.
+* In 3.x, a failed start raises a `case_clause` error from inside the SDK. In 4.0, the call returns `{error, start_failed, Reason}` instead, so code that catches the 3.x error does not run. If your code does not match the new tuple, your code raises a `case_clause` or `try_clause` error (`CaseClauseError` or `TryClauseError` in Elixir).
+
+#### Handling the new return values
+
+Match `restarting` before you use the third element as a pid, and match `start_failed`:
+
+```erlang
+case ldclient:start_instance(SdkKey, Tag, Options) of
+    ok ->
+        ok;
+    {error, already_started, Pid} when is_pid(Pid) ->
+        %% An instance with this tag is running.
+        _ = erlang:monitor(process, Pid),
+        ok;
+    {error, already_started, restarting} ->
+        %% An instance with this tag exists, and the SDK is restarting it.
+        ok;
+    {error, start_failed, Reason} ->
+        logger:error("The LaunchDarkly client did not start: ~p", [Reason]),
+        {error, Reason}
+end.
+```
+
+```elixir
+case :ldclient.start_instance(sdk_key, tag, options) do
+  :ok ->
+    :ok
+
+  {:error, :already_started, pid} when is_pid(pid) ->
+    # An instance with this tag is running.
+    Process.monitor(pid)
+    :ok
+
+  {:error, :already_started, :restarting} ->
+    # An instance with this tag exists, and the SDK is restarting it.
+    :ok
+
+  {:error, :start_failed, reason} ->
+    Logger.error("The LaunchDarkly client did not start: #{inspect(reason)}")
+    {:error, reason}
+end
+```
+
+#### Replacing a `catch` for the 3.x error
+
+If your code catches the error that 3.x raises, match the error tuple instead.
+
+In 3.x:
+
+```erlang
+try ldclient:start_instance(SdkKey, Tag, Options) of
+    ok -> ok;
+    {error, already_started, _Pid} -> ok
+catch
+    error:{case_clause, {error, Reason}} -> {error, Reason}
+end.
+```
+
+```elixir
+try do
+  :ldclient.start_instance(sdk_key, tag, options)
+rescue
+  e in CaseClauseError -> {:error, elem(e.term, 1)}
+else
+  :ok -> :ok
+  {:error, :already_started, _pid} -> :ok
+end
+```
+
+In 4.0:
+
+```erlang
+case ldclient:start_instance(SdkKey, Tag, Options) of
+    ok -> ok;
+    {error, already_started, _PidOrRestarting} -> ok;
+    {error, start_failed, Reason} -> {error, Reason}
+end.
+```
+
+```elixir
+case :ldclient.start_instance(sdk_key, tag, options) do
+  :ok -> :ok
+  {:error, :already_started, _pid_or_restarting} -> :ok
+  {:error, :start_failed, reason} -> {:error, reason}
+end
+```
 
 ### Understanding changes to contexts
 
@@ -222,3 +356,92 @@ A private attribute of a context uses the attribute name of the context, such as
 | `ldclient_user:attribute()` | `ldclient_context:attribute_key()` |
 
 The `ldclient` functions now have the type `ldclient_context:context()` for the context argument. If you run Dialyzer, it reports a call that passes a map without a `kind`.
+
+### Understanding the new telemetry events
+
+**Version 4.0 emits [telemetry](https://hexdocs.pm/telemetry/) events for flag evaluations and for the delivery of analytics events.** The SDK now depends on the `telemetry` library (`~> 1.0`), so your build gets it with the SDK.
+
+The events come from the new analytics event pipeline in 4.0 ([#202](https://github.com/launchdarkly/erlang-server-sdk/issues/202)). The new pipeline changes how the SDK buffers and sends analytics events, but it needs no changes to your application.
+
+This change does not break existing code. You do not have to use the events. If you attach a handler, read [Writing fast handlers](#writing-fast-handlers), because a handler for evaluations runs in your application's processes.
+
+#### Understanding the events
+
+The metadata of every event contains the instance `tag`. Durations are in native time units. Use `erlang:convert_time_unit/3` or `System.convert_time_unit/3` to convert them. The `ldclient` module documentation also describes the events.
+
+| Event | When the SDK emits it | Measurements | Metadata |
+|---|---|---|---|
+| `[ldclient, evaluation, stop]` | `variation/3,4` or `variation_detail/3,4` evaluated a flag. `all_flags_state/1,2,3` does not emit it. | `duration` | `flag_key`, `variation` (the variation index, or `null`) |
+| `[ldclient, events, flush]` | The SDK delivered a batch of events, or it discarded the batch after it failed to deliver it. The SDK does not send a failed batch again. | `count` (events in the batch), `size` (bytes of JSON), `duration` (the time to deliver the batch, retries included) | `outcome` (`succeeded` or `failed`), and `status_code` after an HTTP error response |
+| `[ldclient, events, published]` | The SDK delivered a batch of events. | `count` | |
+| `[ldclient, events, send_error]` | An attempt to deliver a batch failed. | `count` (always `1`) | `type` (`temporary`, `permanent` or `worker_exit`), and `status_code` after an HTTP error response |
+| `[ldclient, events, dropped]` | The SDK discarded events before delivery. The event reports the number since the previous report, one event for each reason. | `count` | `reason`: `capacity` (the buffer was full, and the summary still counts the evaluations) or `unencodable` (the event could not be encoded as JSON) |
+| `[ldclient, events, shed]` | The SDK discarded events because they arrived faster than it could process them. The event reports the number since the previous report. The summary does not count the evaluations among them, and `dropped` does not include them. | `count` | |
+| `[ldclient, events, flush_skipped]` | A flush found all delivery workers busy. The flush runs when a worker is free. | `count` (always `1`) | |
+| `[ldclient, events, pool_size]` | The number of delivery workers changed. | `workers` | `direction` (`initial`, `up` or `down`) |
+
+#### Attaching a handler
+
+Use `telemetry:attach/4` for one event, or `telemetry:attach_many/4` for a list of events. Attach the handler once, for example in the `start/2` callback of your application. You can attach it before or after you start an SDK instance. The handler ID must be unique. If a handler with the same ID is attached, `attach/4` returns `{error, already_exists}`.
+
+This handler logs a warning when an evaluation takes more than one millisecond:
+
+```erlang
+-module(my_app_ldclient_telemetry).
+
+-export([attach/0, handle_event/4]).
+
+attach() ->
+    telemetry:attach(
+        my_app_slow_flag_evaluations,
+        [ldclient, evaluation, stop],
+        fun ?MODULE:handle_event/4,
+        #{threshold_us => 1000}).
+
+handle_event([ldclient, evaluation, stop], #{duration := Duration},
+             #{tag := Tag, flag_key := FlagKey}, #{threshold_us := Threshold}) ->
+    Micros = erlang:convert_time_unit(Duration, native, microsecond),
+    case Micros > Threshold of
+        true ->
+            logger:warning("Evaluation of ~ts on ~p took ~b us", [FlagKey, Tag, Micros]);
+        false ->
+            ok
+    end.
+```
+
+```elixir
+defmodule MyApp.LDClientTelemetry do
+  require Logger
+
+  def attach do
+    :telemetry.attach(
+      "my-app-slow-flag-evaluations",
+      [:ldclient, :evaluation, :stop],
+      &__MODULE__.handle_event/4,
+      %{threshold_us: 1000}
+    )
+  end
+
+  def handle_event([:ldclient, :evaluation, :stop], %{duration: duration},
+        %{tag: tag, flag_key: flag_key}, %{threshold_us: threshold}) do
+    micros = System.convert_time_unit(duration, :native, :microsecond)
+
+    if micros > threshold do
+      Logger.warning("Evaluation of #{flag_key} on #{inspect(tag)} took #{micros} us")
+    end
+  end
+end
+```
+
+Pass a capture of an exported function, `fun Module:Function/4` in Erlang or `&Module.function/4` in Elixir, as these examples do. The `telemetry` documentation recommends this, because an anonymous function or a local capture such as `fun handle_event/4` is slower to call.
+
+#### Writing fast handlers
+
+`telemetry` calls each handler synchronously, in the process that emits the event:
+
+* The SDK emits `[ldclient, evaluation, stop]` in the process that calls `variation` or `variation_detail`. The time that your handler takes adds to every evaluation in your application.
+* The SDK emits the `[ldclient, events, ...]` events in its own processes. A slow handler delays the processing and delivery of analytics events. If events arrive faster than the SDK can process them, the SDK sheds them.
+
+Keep handlers short. For slow work, such as a network call, send a message to another process from the handler.
+
+If a handler raises an exception, `telemetry` logs an error and detaches the handler. The SDK continues to work, but the handler gets no more events.
