@@ -343,7 +343,7 @@ track_metric(Key, Context, Data, Metric, Tag) ->
 %% See `flush/2'.
 %% @end
 -spec flush(Wait :: async) -> ok;
-           (Timeout :: pos_integer()) -> ok | {error, timeout}.
+           (Timeout :: 1..4294967295) -> ok | {error, timeout}.
 flush(Wait) ->
     flush(Wait, ?DEFAULT_INSTANCE_NAME).
 
@@ -353,30 +353,35 @@ flush(Wait) ->
 %% instead of at the end of the flush interval.
 %%
 %% With `async', the function returns immediately and does not wait for the
-%% delivery. When the SDK cannot accept more events, it discards the request.
-%% The next scheduled flush then sends the events.
+%% delivery. The flush request goes into the queue of requests that the SDK
+%% has not processed yet. Evaluations and the `identify' and `track' calls also
+%% put requests into this queue. If the queue is full, the SDK discards the
+%% flush request. The next scheduled flush then sends the buffered events.
 %%
 %% With a timeout in milliseconds, the function waits until the delivery of
-%% all events that were buffered before the call is complete. It then returns
-%% `ok'. A delivery is complete when it succeeds, or when it fails and the SDK
-%% does not try it again. If the timeout expires first, the function returns
-%% `{error, timeout}' and the delivery continues. The timeout must be a
-%% positive integer. The function also returns `ok' if the instance is not
-%% running, or if it stops during the wait, because the instance then holds no
-%% events.
+%% all analytics events that were buffered before the call is complete. It
+%% then returns `ok'. A delivery is complete when it succeeds, or when it fails
+%% and the SDK does not try it again. If the timeout expires first, the
+%% function returns `{error, timeout}' and the delivery continues. The timeout
+%% must be an integer from 1 to 4294967295, which is about 49.7 days. The
+%% function also returns `ok' if the instance is not running, or if it stops
+%% during the wait, because the instance then holds no analytics events.
 %%
-%% A `telemetry' handler runs in the process that emits the event. Do not call
-%% this function with a timeout from a handler of an `ldclient' event. The call
-%% can wait for the process that runs the handler, until the timeout expires.
+%% Do not call this function with a timeout from a handler of an
+%% `[ldclient, events, ...]' `telemetry' event. The SDK emits these events in
+%% its own processes. If the event server emits the event, the call exits with
+%% `calling_self', and `telemetry' detaches a handler that does not catch the
+%% exit. If an event worker emits the event, the call stops that worker from
+%% sending events until the timeout expires.
 %%
 %% If the instance is offline, or `send_events' is `false', the function does
 %% nothing and returns `ok'.
 %% @end
 -spec flush(Wait :: async, Tag :: atom()) -> ok;
-           (Timeout :: pos_integer(), Tag :: atom()) -> ok | {error, timeout}.
+           (Timeout :: 1..4294967295, Tag :: atom()) -> ok | {error, timeout}.
 flush(async, Tag) when is_atom(Tag) ->
     ldclient_event_server:flush(Tag);
-flush(Timeout, Tag) when is_integer(Timeout), Timeout > 0, is_atom(Tag) ->
+flush(Timeout, Tag) when is_integer(Timeout), Timeout > 0, Timeout =< 16#FFFFFFFF, is_atom(Tag) ->
     ldclient_event_server:flush_and_wait(Tag, Timeout).
 
 %% @doc Take a context or a context and return a context.

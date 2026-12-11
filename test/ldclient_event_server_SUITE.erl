@@ -65,8 +65,13 @@
     flush_with_a_timeout_waits_for_an_earlier_window/1,
     flush_with_a_timeout_waits_for_a_deferred_window/1,
     flush_with_a_timeout_during_an_open_window_waits_for_that_window/1,
+    flush_with_a_timeout_waits_for_the_summary_of_later_evaluations/1,
+    flush_with_a_timeout_waits_for_an_earlier_window_on_another_worker/1,
+    flush_with_a_timeout_does_not_wait_for_a_later_window/1,
+    flush_with_a_timeout_waits_for_an_open_window_without_a_worker/1,
     callers_that_stopped_waiting_are_forgotten/1,
-    flush_rejects_a_timeout_that_is_not_a_positive_integer/1,
+    callers_that_stopped_waiting_before_the_request_arrived_are_not_kept/1,
+    flush_rejects_a_timeout_outside_its_range/1,
     async_flush_does_not_wait_for_the_event_server/1,
     flush_with_a_timeout_from_the_event_server_exits/1
 ]).
@@ -134,8 +139,13 @@ all() ->
         flush_with_a_timeout_waits_for_an_earlier_window,
         flush_with_a_timeout_waits_for_a_deferred_window,
         flush_with_a_timeout_during_an_open_window_waits_for_that_window,
+        flush_with_a_timeout_waits_for_the_summary_of_later_evaluations,
+        flush_with_a_timeout_waits_for_an_earlier_window_on_another_worker,
+        flush_with_a_timeout_does_not_wait_for_a_later_window,
+        flush_with_a_timeout_waits_for_an_open_window_without_a_worker,
         callers_that_stopped_waiting_are_forgotten,
-        flush_rejects_a_timeout_that_is_not_a_positive_integer,
+        callers_that_stopped_waiting_before_the_request_arrived_are_not_kept,
+        flush_rejects_a_timeout_outside_its_range,
         async_flush_does_not_wait_for_the_event_server,
         flush_with_a_timeout_from_the_event_server_exits
     ].
@@ -1731,11 +1741,13 @@ an_idle_worker_hibernates_and_sends_the_next_batch(_) ->
         _ = (catch ldclient:stop_instance(Tag))
     end.
 
-%% A flush with a timeout returns after its events are delivered.
+%% A flush with a timeout returns after its events are delivered. The reply
+%% comes when the delivery ends, not at a later housekeeping tick.
 flush_with_a_timeout_returns_after_delivery(_) ->
     Tag = wait_delivered,
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{send_delay_ms => 200}),
+    %% No housekeeping tick during the test.
+    ok = start_controlled(Tag, #{send_delay_ms => 200}, #{events_housekeeping_interval_ms => 60000}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-delivered">>), #{}),
         %% Flush, and wait for the delivery, which takes 200 ms.
@@ -1792,15 +1804,15 @@ flush_with_a_timeout_waits_for_a_resent_batch_and_ends_when_it_is_dropped(_) ->
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-lost">>), #{}),
         _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(30000, Tag)} end),
-        ok = wait_until(fun() -> length(maps:get(waiters, sys:get_state(ServerName))) =:= 1 end, 100),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
         [First] = maps:keys(maps:get(busy_workers, sys:get_state(ServerName))),
 
         %% Stop the worker of the first attempt.
         exit(First, kill),
         ok = wait_until(fun() -> not maps:is_key(First, maps:get(busy_workers, sys:get_state(ServerName))) end, 100),
         %% The batch is sent again by a new worker, and the caller still waits.
-        #{busy_workers := Busy, waiters := [_]} = sys:get_state(ServerName),
-        [Second] = maps:keys(Busy),
+        [Second] = maps:keys(maps:get(busy_workers, sys:get_state(ServerName))),
+        1 = waiter_count(ServerName),
 
         %% Stop the worker of the second attempt.
         exit(Second, kill),
@@ -1825,7 +1837,7 @@ flush_with_a_timeout_waits_while_a_lost_batch_waits_for_a_worker(_) ->
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-no-worker">>), #{}),
         _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(30000, Tag)} end),
-        ok = wait_until(fun() -> length(maps:get(waiters, sys:get_state(ServerName))) =:= 1 end, 100),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
         [Worker] = maps:keys(maps:get(busy_workers, sys:get_state(ServerName))),
 
         %% Stop the worker while no new worker can start.
@@ -1833,7 +1845,7 @@ flush_with_a_timeout_waits_while_a_lost_batch_waits_for_a_worker(_) ->
         exit(Worker, kill),
         ok = wait_until(fun() -> maps:get(retry_batches, sys:get_state(ServerName)) =/= [] end, 100),
         %% The batch waits to be sent again, and the caller still waits.
-        #{waiters := [_]} = sys:get_state(ServerName),
+        1 = waiter_count(ServerName),
 
         %% Let a new worker start, and send the batch without delay.
         ok = ldclient_event_dispatch_controlled:set(Tag, send_delay_ms, 0),
@@ -1862,7 +1874,7 @@ flush_with_a_timeout_returns_ok_when_the_event_server_is_gone(_) ->
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-crash">>), #{}),
         _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(30000, Tag)} end),
-        ok = wait_until(fun() -> length(maps:get(waiters, sys:get_state(ServerName))) =:= 1 end, 100),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
         %% Kill the event server while the caller waits.
         exit(whereis(ServerName), kill),
         %% The caller gets ok long before its timeout.
@@ -1950,7 +1962,150 @@ flush_with_a_timeout_during_an_open_window_waits_for_that_window(_) ->
         Result = ldclient:flush(5000, Tag),
         %% The call returns ok after the whole window was delivered.
         ok = Result,
-        [_ = collect_payload_with_key(K, 0) || K <- Keys]
+        [_ = collect_payload_with_key(K, 0) || K <- Keys],
+        #{window_id := 1} = sys:get_state(ServerName)
+    after
+        stop_controlled(Tag)
+    end.
+
+%% Evaluations counted while every worker is busy go out in the next window,
+%% as a summary. A flush with a timeout waits for that summary too.
+flush_with_a_timeout_waits_for_the_summary_of_later_evaluations(_) ->
+    Tag = wait_summary,
+    true = register(ldclient_test_events, self()),
+    ok = start_controlled(Tag, #{send_delay_ms => 200}),
+    try
+        Context = ldclient_context:new_from_user(#{key => <<"wait-summary">>}),
+        ok = ldclient_event_server:add_event(Tag, ldclient_event:new_identify(Context), #{}),
+        ok = ldclient:flush(async, Tag),
+        %% The context is known and the flag does not track events, so the
+        %% evaluation only adds to the summary.
+        {_Key, _Json, FlagMap} = ldclient_test_utils:get_simple_flag(),
+        Flag = ldclient_flag:new(FlagMap#{<<"trackEvents">> => false}),
+        Eval = ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, Context, target_match, Flag),
+        ok = ldclient_event_server:add_event(Tag, Eval, #{}),
+
+        %% Wait while the only worker sends the identify event.
+        ok = ldclient:flush(5000, Tag),
+        %% The identify event and then the summary were sent before the call
+        %% returned.
+        _ = collect_payload_with_key(<<"wait-summary">>, 0),
+        receive
+            {EventsBin, _PayloadId} when is_binary(EventsBin) ->
+                [#{<<"kind">> := <<"summary">>}] = jsx:decode(EventsBin, [return_maps])
+        after 0 ->
+            ct:fail("The summary was not sent before the call returned")
+        end
+    after
+        stop_controlled(Tag)
+    end.
+
+%% A flush with a timeout waits for an earlier window that is in flight on
+%% another worker, also when a later window is delivered first.
+flush_with_a_timeout_waits_for_an_earlier_window_on_another_worker(_) ->
+    Tag = wait_two_workers,
+    ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
+    Self = self(),
+    true = register(ldclient_test_events, self()),
+    ok = start_controlled(Tag, #{key_delays_ms => #{<<"wait-slow">> => 500}}, #{events_flush_workers => 2}),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-slow">>), #{}),
+        ok = ldclient:flush(async, Tag),
+        %% While this caller waits for the first window, a second caller opens
+        %% a second window on the other worker. That window is delivered first.
+        _Second = spawn_link(fun() ->
+            ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+            ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-fast">>), #{}),
+            Self ! {second_result, ldclient:flush(5000, Tag)}
+        end),
+
+        %% Wait for the first window.
+        ok = ldclient:flush(5000, Tag),
+        %% The first window was delivered before the call returned.
+        _ = collect_payload_with_key(<<"wait-slow">>, 0),
+        receive
+            {second_result, Result} -> ok = Result
+        after 2000 ->
+            ct:fail("The second caller did not get its reply")
+        end
+    after
+        stop_controlled(Tag)
+    end.
+
+%% A flush with a timeout returns when its own window and the earlier windows
+%% are delivered. A later window that is still in flight does not delay it.
+flush_with_a_timeout_does_not_wait_for_a_later_window(_) ->
+    Tag = wait_later,
+    ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
+    Self = self(),
+    true = register(ldclient_test_events, self()),
+    Delays = #{<<"wait-later-1">> => 500, <<"wait-later-2">> => 60000},
+    ok = start_controlled(Tag, #{key_delays_ms => Delays}, #{events_flush_workers => 2}),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-later-1">>), #{}),
+        ok = ldclient:flush(async, Tag),
+        _First = spawn_link(fun() -> Self ! {first_result, ldclient:flush(5000, Tag)} end),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+        %% Open a second window on the other worker, and wait for it in a second
+        %% caller. Its delivery does not end during the test.
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-later-2">>), #{}),
+        ok = ldclient:flush(async, Tag),
+        _Second = spawn_link(fun() -> Self ! {second_result, ldclient:flush(30000, Tag)} end),
+        ok = wait_until(fun() -> maps:is_key(2, maps:get(waiters, sys:get_state(ServerName))) end, 100),
+
+        %% The first caller gets its reply when the first window is delivered.
+        receive
+            {first_result, Result} -> ok = Result
+        after 3000 ->
+            ct:fail("The first caller did not get its reply")
+        end,
+        _ = collect_payload_with_key(<<"wait-later-1">>, 0),
+        %% The second caller still waits.
+        1 = waiter_count(ServerName)
+    after
+        stop_controlled(Tag)
+    end.
+
+%% An event that waits in an open window while no worker is alive is not
+%% delivered yet, so a flush with a timeout waits for it.
+flush_with_a_timeout_waits_for_an_open_window_without_a_worker(_) ->
+    Tag = wait_open_no_worker,
+    ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
+    Self = self(),
+    true = register(ldclient_test_events, self()),
+    %% No housekeeping tick during the test, so no worker starts on its own.
+    Extra = #{events_batch_size => 1, events_housekeeping_interval_ms => 60000},
+    ok = start_controlled(Tag, #{send_delay_ms => 60000}, Extra),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-open-dropped">>), #{}),
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-open-left">>), #{}),
+        ok = ldclient:flush(async, Tag),
+        %% Stop the worker of the first event two times, so that the event is
+        %% dropped. No new worker can start after the second time.
+        [First] = maps:keys(maps:get(busy_workers, sys:get_state(ServerName))),
+        exit(First, kill),
+        ok = wait_until(fun() -> not maps:is_key(First, maps:get(busy_workers, sys:get_state(ServerName))) end, 100),
+        [Second] = maps:keys(maps:get(busy_workers, sys:get_state(ServerName))),
+        ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, true),
+        exit(Second, kill),
+        ok = wait_until(fun() -> maps:get(busy_workers, sys:get_state(ServerName)) =:= #{} end, 100),
+        %% The second event waits in the open window.
+        #{flushing := true, event_count := 1, retry_batches := []} = sys:get_state(ServerName),
+
+        _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(30000, Tag)} end),
+        %% The caller waits.
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+        %% Let a new worker start and send without delay. A flush starts it.
+        ok = ldclient_event_dispatch_controlled:set(Tag, send_delay_ms, 0),
+        ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, false),
+        ok = ldclient:flush(async, Tag),
+        %% The caller gets its reply after the second event is sent.
+        receive
+            {flush_result, Result} -> ok = Result
+        after 3000 ->
+            ct:fail("The wait did not end when the event was sent")
+        end,
+        _ = collect_payload_with_key(<<"wait-open-left">>, 0)
     after
         stop_controlled(Tag)
     end.
@@ -1966,7 +2121,7 @@ callers_that_stopped_waiting_are_forgotten(_) ->
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-expired">>), #{}),
         {error, timeout} = ldclient:flush(50, Tag),
         %% Let housekeeping run.
-        ok = wait_until(fun() -> maps:get(waiters, sys:get_state(ServerName)) =:= [] end, 100),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 0 end, 100),
         %% The waiter is gone while its batch is still in flight.
         #{busy_workers := Busy} = sys:get_state(ServerName),
         1 = map_size(Busy)
@@ -1974,12 +2129,44 @@ callers_that_stopped_waiting_are_forgotten(_) ->
         stop_controlled(Tag)
     end.
 
-%% The wait is limited: the timeout must be a positive integer number of
-%% milliseconds.
-flush_rejects_a_timeout_that_is_not_a_positive_integer(_) ->
-    [{'EXIT', {function_clause, _}} = (catch ldclient:flush(Wait, defaults)) || Wait <- [0, -1, 1.5, infinity, sync]],
+%% A request that arrives after its caller stopped waiting starts the flush,
+%% but the event server does not keep the caller.
+callers_that_stopped_waiting_before_the_request_arrived_are_not_kept(_) ->
+    Tag = wait_arrived_late,
+    ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
+    true = register(ldclient_test_events, self()),
+    ok = start_controlled(Tag, #{send_delay_ms => 60000}, #{events_housekeeping_interval_ms => 60000}),
+    try
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-arrived-late">>), #{}),
+        ok = sys:suspend(ServerName),
+        try
+            %% The timeout expires while the event server takes no messages.
+            {error, timeout} = ldclient:flush(50, Tag)
+        after
+            ok = sys:resume(ServerName)
+        end,
+        %% The request started a flush, and no caller is kept for it.
+        #{busy_workers := Busy} = sys:get_state(ServerName),
+        1 = map_size(Busy),
+        0 = waiter_count(ServerName)
+    after
+        stop_controlled(Tag)
+    end.
+
+%% The wait is limited: the timeout must be an integer number of milliseconds
+%% from 1 to 4294967295, the largest timeout that receive accepts.
+flush_rejects_a_timeout_outside_its_range(_) ->
+    Rejected = [0, -1, 1.5, infinity, sync, 16#100000000],
+    [{'EXIT', {function_clause, _}} = (catch ldclient:flush(Wait, defaults)) || Wait <- Rejected],
     {'EXIT', {function_clause, _}} = (catch ldclient:flush(infinity)),
-    ok.
+    %% The largest timeout is accepted.
+    Tag = wait_largest,
+    ok = start_controlled(Tag, #{}),
+    try
+        ok = ldclient:flush(16#FFFFFFFF, Tag)
+    after
+        stop_controlled(Tag)
+    end.
 
 %% An async flush is a cast, so it returns while the event server takes no
 %% messages. It is admitted like an event: it counts as a queued cast, and it
@@ -2056,6 +2243,11 @@ start_controlled(Tag, Settings, Extra) ->
 stop_controlled(Tag) ->
     _ = (catch ldclient:stop_instance(Tag)),
     ok = ldclient_event_dispatch_controlled:reset(Tag).
+
+%% The number of callers that wait for a flush.
+waiter_count(ServerName) ->
+    #{waiters := Waiters} = sys:get_state(ServerName),
+    lists:sum([length(Callers) || Callers <- maps:values(Waiters)]).
 
 %% A hibernated gen_server waits in erlang:hibernate/3 on OTP 27 and in
 %% gen_server:loop_hibernate/4 on OTP 28 and later.

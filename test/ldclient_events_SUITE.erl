@@ -1069,19 +1069,26 @@ add_flag_eval_events_flush_in_experiment_rule_match(_) ->
         }
     ] = ActualEvents.
 
-%% The default instance flushes every 30 seconds, so a payload that arrives
-%% within the 2 second wait of receive_events/0 comes from the explicit flush.
+%% The flush waits for the delivery, so the payload is in the mailbox when the
+%% call returns. Only a periodic flush between the two calls could send it
+%% instead.
 flush_sends_the_events_of_the_default_instance(_) ->
-    register_event_forwarding_process(),
+    true = register(ldclient_test_events, self()),
     ok = ldclient:identify(#{key => <<"flush-default">>}),
-    ok = ldclient:flush(async),
-    {ActualEvents, _} = receive_events(),
-    [
-        #{
-            <<"kind">> := <<"identify">>,
-            <<"context">> := #{<<"key">> := <<"flush-default">>, <<"kind">> := <<"user">>}
-        }
-    ] = ActualEvents.
+    %% Flush the default instance, and wait for the delivery.
+    ok = ldclient:flush(5000),
+    %% The payload was sent before the call returned.
+    receive
+        {EventsBin, _PayloadId} when is_binary(EventsBin) ->
+            [
+                #{
+                    <<"kind">> := <<"identify">>,
+                    <<"context">> := #{<<"key">> := <<"flush-default">>, <<"kind">> := <<"user">>}
+                }
+            ] = jsx:decode(EventsBin, [return_maps])
+    after 0 ->
+        ct:fail("The events were not sent before the call returned")
+    end.
 
 flush_sends_the_events_of_a_named_instance(_) ->
     Tag = flush_named,

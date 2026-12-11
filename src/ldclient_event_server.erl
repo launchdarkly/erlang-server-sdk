@@ -34,7 +34,7 @@
     flush_remaining := non_neg_integer(),
     deferred_flush := boolean(),
     window_id := window_id(),
-    waiters := [waiter()],
+    waiters := #{window_id() => [waiter()]},
     dropped := non_neg_integer(),
     idle_workers := [pid()],
     busy_workers := #{pid() => in_flight()},
@@ -63,11 +63,11 @@
 %% window has opened yet.
 -type window_id() :: non_neg_integer().
 
-%% A caller of `flush_and_wait/2'. It gets its reply when window `WindowId' is
-%% closed and no batch of that window, or of an earlier window, is still to be
-%% delivered. `Deadline' is the monotonic time in milliseconds at which the
-%% caller stops waiting.
--type waiter() :: {WindowId :: window_id(), From :: gen_server:from(), Deadline :: integer()}.
+%% A caller of `flush_and_wait/2', kept under the window that it waits for. It
+%% gets its reply when that window is closed and no batch of that window, or
+%% of an earlier window, is still to be delivered. `Deadline' is the monotonic
+%% time in milliseconds at which the caller stops waiting.
+-type waiter() :: {From :: gen_server:from(), Deadline :: integer()}.
 
 -type summary_event() :: #{} | #{
     counters := counters(),
@@ -191,10 +191,11 @@ cast_flush(Tag) ->
 %% caller's reply address, so the caller monitors the only process that can
 %% fail to reply. If this server is not running, stops or crashes, the function
 %% returns `ok', because the server then holds no events. A call from this
-%% server's own process exits with `calling_self'.
+%% server's own process exits with `calling_self'. `Timeout' is at most
+%% 4294967295, the largest timeout that `receive' accepts.
 %% @end
--spec flush_and_wait(Tag :: atom(), Timeout :: pos_integer()) -> ok | {error, timeout}.
-flush_and_wait(Tag, Timeout) when is_atom(Tag), is_integer(Timeout), Timeout > 0 ->
+-spec flush_and_wait(Tag :: atom(), Timeout :: 1..4294967295) -> ok | {error, timeout}.
+flush_and_wait(Tag, Timeout) when is_atom(Tag), is_integer(Timeout), Timeout > 0, Timeout =< 16#FFFFFFFF ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     try
         gen_server:call(get_local_reg_name(Tag), {flush_and_wait, Deadline}, Timeout)
@@ -256,7 +257,7 @@ init([Tag]) ->
         flush_remaining => 0,
         deferred_flush => false,
         window_id => 0,
-        waiters => [],
+        waiters => #{},
         dropped => 0,
         idle_workers => [],
         busy_workers => #{},
@@ -306,17 +307,25 @@ init([Tag]) ->
 -type from() :: {pid(), term()}.
 -spec handle_call(Request :: term(), From :: from(), State :: state()) ->
     {reply, Reply :: term(), NewState :: state()} |
+    {noreply, NewState :: state()} |
     {stop, normal, {error, atom(), term()}, state()}.
 handle_call(_Request, _From, #{offline := true} = State) ->
     {reply, ok, State};
 handle_call(_Request, _From, #{send_events := false} = State) ->
     {reply, ok, State};
 handle_call({flush_and_wait, Deadline}, From, State) ->
-    %% The reply is sent from `settle_waiters/1', now if nothing is left to
-    %% deliver, or when the last batch that the caller waits for is resolved.
-    #{waiters := Waiters} = State1 = start_flush(State, explicit),
-    Waiter = {target_window(State1), From, Deadline},
-    {noreply, settle_waiters(State1#{waiters := [Waiter|Waiters]})};
+    State1 = start_flush(State, explicit),
+    case Deadline > erlang:monotonic_time(millisecond) of
+        true ->
+            %% The reply is sent from `settle_waiters/1', now if nothing is left
+            %% to deliver, or when the last batch that the caller waits for is
+            %% resolved.
+            {noreply, settle_waiters(add_waiter(target_window(State1), From, Deadline, State1))};
+        false ->
+            %% The caller stopped waiting before the request arrived. The
+            %% caller discards a late reply, so do not add it as a waiter.
+            {noreply, State1}
+    end;
 handle_call(_Request, _From, State) ->
     {reply, ok, State}.
 
@@ -421,9 +430,11 @@ format_status(#{state := State} = Status) when is_map(State) ->
     Busy = maps:map(fun(_Pid, {Batch, _Summary, Attempt, _PayloadId, _WindowId}) ->
                         #{batch_size => length(Batch), attempt => Attempt}
                     end, maps:get(busy_workers, State, #{})),
+    Waiters = maps:get(waiters, State, #{}),
     Status#{state => State#{
         busy_workers => Busy,
-        retry_batches => #{count => length(maps:get(retry_batches, State, []))}
+        retry_batches => #{count => length(maps:get(retry_batches, State, []))},
+        waiters => #{count => lists:sum([length(Callers) || Callers <- maps:values(Waiters)])}
     }};
 format_status(Status) ->
     Status.
@@ -946,16 +957,24 @@ target_window(#{window_id := WindowId} = State) ->
 has_unassigned_work(#{event_count := Count, flush_remaining := Remaining, summary_event := SummaryEvent}) ->
     Count > Remaining orelse map_size(SummaryEvent) > 0.
 
-%% @doc Reply `ok' to each waiter whose window is complete.
+-spec add_waiter(window_id(), gen_server:from(), integer(), state()) -> state().
+add_waiter(WindowId, From, Deadline, #{waiters := Waiters} = State) ->
+    Waiter = {From, Deadline},
+    State#{waiters := maps:update_with(WindowId, fun(Callers) -> [Waiter|Callers] end, [Waiter], Waiters)}.
+
+%% @doc Reply `ok' to each waiter whose window is complete. The waiters are
+%% kept by window, so the work is in proportion to the windows that have
+%% waiters and to the replies.
 %% @end
 -spec settle_waiters(state()) -> state().
-settle_waiters(#{waiters := []} = State) ->
+settle_waiters(#{waiters := Waiters} = State) when map_size(Waiters) =:= 0 ->
     State;
 settle_waiters(#{waiters := Waiters} = State) ->
     Complete = complete_through(State),
-    {Done, Waiting} = lists:partition(fun({WindowId, _From, _Deadline}) -> WindowId =< Complete end, Waiters),
-    lists:foreach(fun({_WindowId, From, _Deadline}) -> gen_server:reply(From, ok) end, Done),
-    State#{waiters := Waiting}.
+    Done = [WindowId || WindowId <- maps:keys(Waiters), WindowId =< Complete],
+    Callers = [From || WindowId <- Done, {From, _Deadline} <- maps:get(WindowId, Waiters)],
+    lists:foreach(fun(From) -> gen_server:reply(From, ok) end, Callers),
+    State#{waiters := maps:without(Done, Waiters)}.
 
 %% @doc The latest window that is complete together with all earlier windows. A
 %% window is complete when it is closed and none of its batches is in flight
@@ -976,11 +995,17 @@ complete_through(#{window_id := WindowId, flushing := Flushing, busy_workers := 
 %% a reply that arrives after its timeout, so this only releases memory.
 %% @end
 -spec expire_waiters(state()) -> state().
-expire_waiters(#{waiters := []} = State) ->
+expire_waiters(#{waiters := Waiters} = State) when map_size(Waiters) =:= 0 ->
     State;
 expire_waiters(#{waiters := Waiters} = State) ->
     Now = erlang:monotonic_time(millisecond),
-    State#{waiters := [Waiter || {_WindowId, _From, Deadline} = Waiter <- Waiters, Deadline > Now]}.
+    Live = maps:filtermap(fun(_WindowId, Callers) ->
+                              case [Waiter || {_From, Deadline} = Waiter <- Callers, Deadline > Now] of
+                                  [] -> false;
+                                  Kept -> {true, Kept}
+                              end
+                          end, Waiters),
+    State#{waiters := Live}.
 
 %% @doc Every live worker, including one that is still attempting a retry.
 %% @end
