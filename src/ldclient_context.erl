@@ -3,8 +3,8 @@
 %% When constructing a context by hand, not using new/1, new/2 or new_from_map,
 %% then you must include a kind attribute.
 %%
-%% The kind attribute is used to differentiate between a map representing
-%% a ldclient_user and one representing a ldclient_context.
+%% A map without a kind attribute is not a valid context. The SDK does not
+%% support the legacy user format.
 %% @end
 %%-------------------------------------------------------------------
 
@@ -23,7 +23,6 @@
     set_private_attributes/3,
     new_from_map/1,
     is_valid/2,
-    new_from_user/1,
     get_canonical_key/1,
     new_from_json/1,
     get_keys_and_kinds/1,
@@ -299,35 +298,6 @@ new_from_map(MapContext) ->
     Kind = maps:get(kind, MapContext, maps:get(<<"kind">>, MapContext, <<"user">>)),
     new_from_map(MapContext#{kind => ensure_binary(Kind)}).
 
-%% @doc Create a context from an {@link ldclient_user:user()}.
-%%
-%% This function is primarily intended for use by the SDK. It will be used when calling variation methods with
-%% {@link ldclient_user:user()}. An {@link ldclient_user:user()} is detected by the lack of kind.
-%%
-%% Creating contexts directly, using {@link ldclient_context:new/1}, {@link ldclient_context:new/2},
-%% {@link ldclient_context:new_from_map/1}, or creating {@link context()}, will avoid this conversion.
-%%
-%% The user needs to be a valid {@link ldclient_user:user()}. A map can be converted to a user using
-%% {@link ldclient_user:new_from_map/1}. If the user does not have at least a key, then an empty map
-%% is returned and it will not validate. An invalid context will result in default values from variation methods.
-%% @end
--spec new_from_user(User :: ldclient_user:user()) -> context().
-new_from_user(#{key := null} = _User) -> #{};
-new_from_user(#{key := Key} = User) when is_binary(Key) ->
-    Attributes = attributes_from_user(User),
-    top_level_from_user(User, case maps:size(Attributes) =:= 0 of
-        true -> #{
-            kind => <<"user">>,
-            key => Key
-        };
-        false -> #{
-            attributes => Attributes,
-            kind => <<"user">>,
-            key => Key
-        }
-    end);
-new_from_user(_User) -> #{}.
-
 %% @doc Set an attribute value with the specified key in a single kind context.
 %%
 %% This method cannot be used to set attributes in nested maps.
@@ -491,10 +461,10 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% This will ensure that the context, or contexts of a multi context, have:
 %%
 %% 1.) Valid keys. Key must exist, must be a binary, and cannot be empty.
-%%     An exception is made for contexts created from an {@link ldclient_user:user()}.
+%%     When AllowEmptyKey is true, an empty key is valid.
 %%
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
-%%     '-', '.', and '_'. A context created from a {@link ldclient_user:user()} will have a `<<"user">>' kind.
+%%     '-', '.', and '_'. A map without a kind is not valid.
 %%
 %% 3.) All parts of a multi context meet #1 and #2.
 %%
@@ -514,11 +484,8 @@ is_valid(#{kind := <<"multi">>} = Context, _AllowEmptyKey) ->
                         end, true, Kinds);
 is_valid(#{key := Key, kind := Kind} = _Context, AllowEmptyKey) when is_binary(Kind), is_binary(Key) ->
     is_valid_kind(Kind) and is_valid_context_key(Key, AllowEmptyKey);
-%% Had a kind, but that kind was not binary. So the context is not valid.
-is_valid(#{kind := _Kind} = _Context, _AllowEmptyKey) -> false;
-%% No kind, but does have a key and it is binary.
-is_valid(#{key := Key} = _Context, AllowEmptyKey) when is_binary(Key) -> is_valid_context_key(Key, AllowEmptyKey);
-is_valid(_Context, _AllowEmpty) -> false.
+%% The kind or the key is missing or is not a binary.
+is_valid(_Context, _AllowEmptyKey) -> false.
 
 %% @doc A string that describes the entire Context based on Kind and Key values.
 %%
@@ -703,10 +670,8 @@ binary_keys(MaybeMap) when is_map(MaybeMap) ->
               end, #{}, MaybeMap);
 binary_keys(MaybeMap) -> MaybeMap.
 
-%% Verify a context key. Contexts created from ldclient_user:user() may have empty
-%% keys. Directly created contexts must not have empty keys.
+%% Verify a context key. An empty key is valid only when AllowEmpty is true.
 -spec is_valid_context_key(Key :: binary(), AllowEmpty :: boolean()) -> boolean().
-%% Empty key is not valid.
 is_valid_context_key(<<>> = _Key, true = _AllowEmpty) -> true;
 is_valid_context_key(<<>> = _Key, false = _AllowEmpty) -> false;
 is_valid_context_key(Key, _AllowEmpty)  when is_binary(Key) -> true.
@@ -743,62 +708,6 @@ encode_kind_key_pair(Kind, Key) ->
     EncodedKey = encode_key(Key),
     <<Kind/binary, ":", EncodedKey/binary>>.
 
--spec attributes_from_custom(Custom :: null | map()) -> attribute_map().
-attributes_from_custom(null = _Custom) -> #{};
-attributes_from_custom(Custom) ->
-    maps:fold(fun(Key,Value, ContextAcc) ->
-        case Key of
-            %% Key and kind will have already been set, and
-            %% we do not want to override them.
-            key -> ContextAcc;
-            kind -> ContextAcc;
-            Key -> ContextAcc#{Key => Value}
-        end
-              end, #{}, Custom).
-
--spec top_level_from_user(User :: ldclient_user:user(), AccIn :: map()) -> map().
-top_level_from_user(User, AccIn) ->
-    %% Process custom before top level. The top level will replace
-    %% any custom attributes with conflicting names.
-    maps:fold(fun(Key,Value, ContextAcc) ->
-            case Key of
-                %% Anonymous and name are the only optional top level fields that remain
-                %% top level in a context.
-                anonymous -> ContextAcc#{anonymous => Value};
-                name -> ContextAcc#{name => Value};
-                private_attribute_names -> ContextAcc#{private_attributes => convert_private_attributes(Value)};
-                Key -> ContextAcc
-            end
-        end, AccIn, User).
-
--spec attributes_from_user(User :: ldclient_user:user()) -> attribute_map().
-attributes_from_user(User) ->
-    %% Process custom before top level. The top level will replace
-    %% any custom attributes with conflicting names.
-    Custom = maps:get(custom, User, null),
-    AttributesWithCustom = attributes_from_custom(Custom),
-    maps:fold(fun(Key,Value, ContextAcc) ->
-        case Key of
-            %% These fields are already processed.
-            custom -> ContextAcc;
-            key -> ContextAcc;
-            kind -> ContextAcc;
-            private_attribute_names -> ContextAcc;
-            name -> ContextAcc;
-            %% Fields which need to be converted from an atom to a binary.
-            ip -> ContextAcc#{<<"ip">> => Value};
-            country -> ContextAcc#{<<"country">> => Value};
-            email -> ContextAcc#{<<"email">> => Value};
-            first_name -> ContextAcc#{<<"firstName">> => Value};
-            last_name -> ContextAcc#{<<"lastName">> => Value};
-            avatar -> ContextAcc#{<<"avatar">> => Value};
-            anonymous -> ContextAcc#{<<"anonymous">> => Value};
-            %% There were no other supported top level keys in users.
-            %% TODO: Should we log something?
-            Key -> ContextAcc
-        end
-    end, AttributesWithCustom, User).
-
 -spec new_part_from_json(JsonMap :: map()) -> map().
 new_part_from_json(#{<<"key">> := ContextKey} = JsonMap) ->
     maps:fold(fun(Key, Value, Acc) ->
@@ -809,8 +718,3 @@ new_part_from_json(#{<<"key">> := ContextKey} = JsonMap) ->
             _ -> set(Key, Value, Acc)
         end
               end, #{key => ContextKey}, JsonMap).
-
--spec convert_private_attributes(Value :: [binary()]) -> [binary()].
-convert_private_attributes(Value) when is_list(Value) ->
-    lists:map(fun(Attr) -> ldclient_attribute_reference:escape_legacy(Attr) end, Value);
-convert_private_attributes(_Value) -> [].

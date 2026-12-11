@@ -36,9 +36,7 @@
     can_get_built_in_attributes/1,
     can_encode_context_key/1,
     can_get_canonical_key/1,
-    can_create_context_from_basic_user/1,
-    can_create_context_from_full_user_custom/1,
-    can_allow_empty_key_for_user/1,
+    map_without_kind_is_not_valid/1,
     can_get_context_keys/1,
     can_create_context_from_json/1,
     returns_null_for_get_from_missing_context/1,
@@ -78,9 +76,7 @@ all() ->
         can_get_built_in_attributes,
         can_encode_context_key,
         can_get_canonical_key,
-        can_create_context_from_basic_user,
-        can_create_context_from_full_user_custom,
-        can_allow_empty_key_for_user,
+        map_without_kind_is_not_valid,
         can_get_context_keys,
         can_create_context_from_json,
         returns_null_for_get_from_missing_context,
@@ -346,7 +342,7 @@ can_create_multi_context_from_map(_) ->
     }).
 
 can_validate_single_context(_) ->
-    true = ldclient_context:is_valid(#{key => <<"good-key">>}, false),
+    false = ldclient_context:is_valid(#{key => <<"good-key">>}, false),
     true = ldclient_context:is_valid(#{key => <<"good-key">>, kind => <<"good-kind">>}, false),
     false = ldclient_context:is_valid(#{key => <<>>, kind => <<"good-kind">>}, false),
     false = ldclient_context:is_valid(#{key => 17, kind => <<"good-kind">>}, false),
@@ -442,68 +438,19 @@ can_get_canonical_key(_) ->
         }
     ).
 
-can_create_context_from_basic_user(_) ->
-    #{
-        kind := <<"user">>,
-        key := <<"user-key">>
-    } = ldclient_context:new_from_user(ldclient_user:new(<<"user-key">>)).
-
-can_create_context_from_full_user_custom(_) ->
-    Key = <<"12345">>,
-    Ip = <<"1.2.3.4">>,
-    Country = <<"some-country">>,
-    Email = <<"foo@bar.com">>,
-    FirstName = <<"a">>,
-    LastName = <<"z">>,
-    Avatar = <<"ratavA">>,
-    Name = <<"foobar">>,
-    Anonymous = false,
-    CustomKey1 = <<"custom-key1">>,
-    CustomKey2 = <<"custom-key2">>,
-    CustomValue1 = <<"custom-foo">>,
-    CustomValue2 = <<"custom-bar">>,
-    CustomMap = #{
-        CustomKey1 => CustomValue1,
-        CustomKey2 => CustomValue2
-    },
-    PrivateAttributes = [<<"a">>, <<"b">>, <<"/potato">>],
-    User = #{
-        key => Key,
-        ip => Ip,
-        country => Country,
-        email => Email,
-        first_name => FirstName,
-        last_name => LastName,
-        avatar => Avatar,
-        name => Name,
-        anonymous => Anonymous,
-        custom => CustomMap,
-        private_attribute_names => PrivateAttributes
-    },
-    Context = ldclient_context:new_from_user(User),
-    true = ldclient_context:is_valid(Context, false),
-    #{
-        key := Key,
-        kind := <<"user">>,
-        name := Name,
-        anonymous := Anonymous,
-        attributes := #{
-            <<"ip">> := Ip,
-            <<"country">> := Country,
-            <<"email">> := Email,
-            <<"firstName">> := FirstName,
-            <<"lastName">> := LastName,
-            <<"avatar">> := Avatar,
-            CustomKey1 := CustomValue1,
-            CustomKey2 := CustomValue2
-        },
-        private_attributes := [<<"/a">>, <<"/b">>, <<"/~1potato">>]
-    } = Context.
-
-can_allow_empty_key_for_user(_) ->
-    true = ldclient_context:is_valid(
-        ldclient_context:new_from_user(
-            ldclient_context:new_from_user(ldclient_user:new(<<>>))), true).
+map_without_kind_is_not_valid(_) ->
+    %% The legacy user format is not supported. A map without a kind is not a context.
+    MapsWithoutKind = [
+        #{key => <<"user-key">>},
+        #{key => <<>>},
+        #{<<"key">> => <<"user-key">>},
+        #{key => <<"user-key">>, name => <<"a">>, first_name => <<"b">>, anonymous => false,
+            custom => #{<<"kind">> => <<"org">>}, private_attribute_names => [<<"first_name">>]}
+    ],
+    lists:foreach(fun(Map) ->
+        false = ldclient_context:is_valid(Map, true),
+        false = ldclient_context:is_valid(Map, false)
+    end, MapsWithoutKind).
 
 can_get_context_keys(_) ->
     #{<<"user">> := <<"user-key">>} = ldclient_context:get_keys_and_kinds(ldclient_context:new(<<"user-key">>)),

@@ -32,19 +32,19 @@ handle_evaluate_command(Tag, #{
     default_value := DefaultValue,
     detail := true} = Evaluate) ->
     ts_command_params:format_evaluate_flag_response(
-        ldclient:variation_detail(FlagKey, user_or_context(Evaluate), DefaultValue, Tag));
+        ldclient:variation_detail(FlagKey, command_context(Evaluate), DefaultValue, Tag));
 handle_evaluate_command(Tag, #{
     flag_key := FlagKey,
     value_type := _ValueType,
     default_value := DefaultValue} = Evaluate) ->
     ts_command_params:format_evaluate_flag_response(
-        ldclient:variation(FlagKey, user_or_context(Evaluate), DefaultValue, Tag)).
+        ldclient:variation(FlagKey, command_context(Evaluate), DefaultValue, Tag)).
 
 -spec handle_evaluate_all_command(Tag :: atom(),
     EvaluateAll :: ts_command_params:evaluate_all_flags_params())
         -> ts_command_params:evaluate_all_flags_response().
 handle_evaluate_all_command(Tag, EvaluateAll) ->
-    #{state => ldclient:all_flags_state(user_or_context(EvaluateAll), EvaluateAll, Tag)}.
+    #{state => ldclient:all_flags_state(command_context(EvaluateAll), EvaluateAll, Tag)}.
 
 -spec handle_flush_events_command(Tag :: atom()) -> ok.
 handle_flush_events_command(Tag) ->
@@ -53,27 +53,26 @@ handle_flush_events_command(Tag) ->
 -spec handle_identify_event_command(Tag :: atom(),
     IdentifyEvent :: ts_command_params:identify_event_params()) -> ok.
 handle_identify_event_command(Tag, IdentifyEvent) ->
-    ldclient:identify(user_or_context(IdentifyEvent), Tag).
+    ldclient:identify(command_context(IdentifyEvent), Tag).
 
 -spec handle_custom_event_command(Tag :: atom(),
     CustomEvent :: ts_command_params:custom_event_params()) -> ok.
 handle_custom_event_command(Tag,
     #{event_key := EventKey, omit_null_data := false,
         data := Data, metric_value := MetricValue} = CustomEvent) ->
-    ldclient:track_metric(EventKey, user_or_context(CustomEvent), Data, MetricValue, Tag);
+    ldclient:track_metric(EventKey, command_context(CustomEvent), Data, MetricValue, Tag);
 handle_custom_event_command(Tag,
     #{event_key := EventKey, omit_null_data := false, data := Data} = CustomEvent) ->
-    ldclient:track(EventKey, user_or_context(CustomEvent), Data, Tag);
+    ldclient:track(EventKey, command_context(CustomEvent), Data, Tag);
 handle_custom_event_command(Tag,
     #{event_key := EventKey, omit_null_data := true, data := null, metric_value := MetricValue} = CustomEvent) ->
-    ldclient:track_metric(EventKey, user_or_context(CustomEvent), null, MetricValue, Tag);
+    ldclient:track_metric(EventKey, command_context(CustomEvent), null, MetricValue, Tag);
 handle_custom_event_command(Tag,
     #{event_key := EventKey, omit_null_data := true,  data := null} = CustomEvent) ->
-    ldclient:track(EventKey, user_or_context(CustomEvent), null, Tag);
+    ldclient:track(EventKey, command_context(CustomEvent), null, Tag);
 handle_custom_event_command(_Tag, _CustomEvent) ->
     % This combination doesn't seem valid, but this can be extended if it is.
     % No tests trigger this condition currently.
     ok.
 
-user_or_context(#{context := Context}) -> Context;
-user_or_context(#{user := User}) -> User.
+command_context(#{context := Context}) -> Context.

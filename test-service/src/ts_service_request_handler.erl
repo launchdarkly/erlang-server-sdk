@@ -73,7 +73,6 @@ get_service_detail(Req, State) ->
       <<"all-flags-with-reasons">>,
       <<"tags">>,
       <<"server-side-polling">>,
-      <<"user-type">>,
       <<"inline-context-all">>,
       <<"anonymous-redaction">>,
       <<"tls:custom-ca">>,

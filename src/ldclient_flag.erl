@@ -49,10 +49,10 @@
 
 -type target() :: #{
     contextKind => ldclient_context:kind_value(),
-    values    => [ldclient_user:key()],
+    values    => [ldclient_context:key()],
     variation => variation()
 }.
-%% Describes a set of users who will receive a specific variation
+%% Describes a set of context keys that receive a specific variation
 
 -type variation_value() ::
     boolean()
