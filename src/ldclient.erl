@@ -184,22 +184,22 @@ initialized(Tag) ->
 %% Evaluates the flag and returns the resulting variation value. The default
 %% value will be returned in case of any errors.
 %% @end
--spec variation(FlagKey :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), DefaultValue :: ldclient_eval:result_value()) ->
+-spec variation(FlagKey :: binary(), Context :: ldclient_context:context(), DefaultValue :: ldclient_eval:result_value()) ->
     ldclient_eval:result_value().
 variation(FlagKey, Context, DefaultValue) when is_binary(FlagKey), is_map(Context) ->
-     variation(FlagKey, ensure_context(Context), DefaultValue, ?DEFAULT_INSTANCE_NAME).
+     variation(FlagKey, Context, DefaultValue, ?DEFAULT_INSTANCE_NAME).
 
 %% @doc Evaluate given flag key for given context and given client instance
 %%
 %% Evaluates the flag and returns the resulting variation value. The default
 %% value will be returned in case of any errors.
 %% @end
--spec variation(FlagKey :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), DefaultValue :: ldclient_eval:result_value(), Tag :: atom()) ->
+-spec variation(FlagKey :: binary(), Context :: ldclient_context:context(), DefaultValue :: ldclient_eval:result_value(), Tag :: atom()) ->
     ldclient_eval:result_value().
 variation(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), is_map(Context) ->
     % Get evaluation result detail
     Start = erlang:monotonic_time(),
-    {{Index, Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    {{Index, Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, Context, DefaultValue),
     ok = emit_evaluation_event(Tag, FlagKey, Index, erlang:monotonic_time() - Start),
     % Send events
     SendEventsFun = fun(Event) -> ldclient_event_server:add_event(Tag, Event, #{}) end,
@@ -213,10 +213,10 @@ variation(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), is_map(C
 %% index, value, and reason why the specific result was chosen. The default
 %% value will be returned in case of any errors.
 %% @end
--spec variation_detail(FlagKey :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), DefaultValue :: ldclient_eval:result_value()) ->
+-spec variation_detail(FlagKey :: binary(), Context :: ldclient_context:context(), DefaultValue :: ldclient_eval:result_value()) ->
     ldclient_eval:detail().
 variation_detail(FlagKey, Context, DefaultValue) when is_binary(FlagKey), is_map(Context) ->
-    variation_detail(FlagKey, ensure_context(Context), DefaultValue, ?DEFAULT_INSTANCE_NAME).
+    variation_detail(FlagKey, Context, DefaultValue, ?DEFAULT_INSTANCE_NAME).
 
 %% @doc Evaluate given flag key for given context and given client instance
 %%
@@ -224,12 +224,12 @@ variation_detail(FlagKey, Context, DefaultValue) when is_binary(FlagKey), is_map
 %% index, value, and reason why the specific result was chosen. The default
 %% value will be returned in case of any errors.
 %% @end
--spec variation_detail(FlagKey :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), DefaultValue :: ldclient_eval:result_value(), Tag :: atom()) ->
+-spec variation_detail(FlagKey :: binary(), Context :: ldclient_context:context(), DefaultValue :: ldclient_eval:result_value(), Tag :: atom()) ->
     ldclient_eval:detail().
 variation_detail(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), is_map(Context) ->
     % Get evaluation result detail
     Start = erlang:monotonic_time(),
-    {Detail = {Index, _Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, ensure_context(Context), DefaultValue),
+    {Detail = {Index, _Value, _Reason}, Events} = ldclient_eval:flag_key_for_context(Tag, FlagKey, Context, DefaultValue),
     ok = emit_evaluation_event(Tag, FlagKey, Index, erlang:monotonic_time() - Start),
     % Send events
     SendEventsFun = fun(Event) -> ldclient_event_server:add_event(Tag, Event, #{include_reasons => true}) end,
@@ -242,7 +242,7 @@ variation_detail(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), i
 %% Evaluates all existing flags, but does not create any events as a side
 %% effect of the evaluation. It returns a map of flag keys to evaluated values.
 %% @end
--spec all_flags_state(Context :: ldclient_user:user() | ldclient_context:context()) -> ldclient_eval:feature_flags_state().
+-spec all_flags_state(Context :: ldclient_context:context()) -> ldclient_eval:feature_flags_state().
 all_flags_state(Context) ->
     all_flags_state(Context, ?DEFAULT_INSTANCE_NAME).
 
@@ -251,9 +251,9 @@ all_flags_state(Context) ->
 %% Evaluates all existing flags, but does not create any events as a side
 %% effect of the evaluation. It returns a map of flag keys to evaluated values.
 %% @end
--spec all_flags_state(Context :: ldclient_user:user() | ldclient_context:context(), Tag :: atom()) -> ldclient_eval:feature_flags_state().
+-spec all_flags_state(Context :: ldclient_context:context(), Tag :: atom()) -> ldclient_eval:feature_flags_state().
 all_flags_state(Context, Tag) ->
-    ldclient_eval:all_flags_eval(ensure_context(Context), Tag).
+    ldclient_eval:all_flags_eval(Context, Tag).
 
 %% @doc Returns an object that encapsulates the state of all feature flags for a given context.
 %%
@@ -263,28 +263,27 @@ all_flags_state(Context, Tag) ->
 %%
 %% If you are not using this to boostrap a client, then you likely want all_flags_state/1 or all_flags_state/2.
 %% @end
--spec all_flags_state(Context :: ldclient_user:user() | ldclient_context:context(),
+-spec all_flags_state(Context :: ldclient_context:context(),
     Options :: ldclient_eval:all_flags_state_options(), Tag :: atom()) -> ldclient_eval:feature_flags_state().
 all_flags_state(Context, Options, Tag) ->
-    ldclient_eval:all_flags_state(ensure_context(Context), Options, Tag).
+    ldclient_eval:all_flags_state(Context, Options, Tag).
 
 %% @doc Identify reports details about a context
 %%
 %% This function uses the default client instance.
 %% @end
--spec identify(Context :: ldclient_user:user() | ldclient_context:context()) -> ok.
+-spec identify(Context :: ldclient_context:context()) -> ok.
 identify(Context) ->
-    identify(ensure_context(Context), ?DEFAULT_INSTANCE_NAME).
+    identify(Context, ?DEFAULT_INSTANCE_NAME).
 
 %% @doc Identify reports details about a context
 %%
 %% This is useful to report context to a specific client instance.
 %% @end
--spec identify(Context :: ldclient_user:user() | ldclient_context:context(), Tag :: atom()) -> ok.
+-spec identify(Context :: ldclient_context:context(), Tag :: atom()) -> ok.
 identify(Context, Tag) when is_atom(Tag) ->
-    ConvertedContext = ensure_context(Context),
-    when_is_valid_context(ConvertedContext, false, fun() ->
-        Event = ldclient_event:new_identify(ConvertedContext),
+    when_is_valid_context(identify, Context, fun() ->
+        Event = ldclient_event:new_identify(Context),
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
 
@@ -292,19 +291,18 @@ identify(Context, Tag) when is_atom(Tag) ->
 %%
 %% Custom data can be attached to the event.
 %% @end
--spec track(Key :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), Data :: ldclient_event:event_data()) -> ok.
+-spec track(Key :: binary(), Context :: ldclient_context:context(), Data :: ldclient_event:event_data()) -> ok.
 track(Key, Context, Data) when is_binary(Key), is_map(Data) ->
-    track(Key, ensure_context(Context), Data, ?DEFAULT_INSTANCE_NAME).
+    track(Key, Context, Data, ?DEFAULT_INSTANCE_NAME).
 
 %% @doc Track reports that a context has performed an event
 %%
 %% This is useful for specifying a specific client instance.
 %% @end
--spec track(Key :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), Data :: ldclient_event:event_data(), Tag :: atom()) -> ok.
+-spec track(Key :: binary(), Context :: ldclient_context:context(), Data :: ldclient_event:event_data(), Tag :: atom()) -> ok.
 track(Key, Context, Data, Tag) when is_atom(Tag), is_binary(Key) ->
-    ConvertedContext = ensure_context(Context),
-    when_is_valid_context(ConvertedContext, false, fun() ->
-        Event = ldclient_event:new_custom(Key, ensure_context(Context), Data),
+    when_is_valid_context(track, Context, fun() ->
+        Event = ldclient_event:new_custom(Key, Context, Data),
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
 
@@ -316,9 +314,9 @@ track(Key, Context, Data, Tag) when is_atom(Tag), is_binary(Key) ->
 %%
 %% Custom data can also be attached to the event.
 %% @end
--spec track_metric(Key :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), ldclient_event:event_data(), Metric :: number()) -> ok.
+-spec track_metric(Key :: binary(), Context :: ldclient_context:context(), ldclient_event:event_data(), Metric :: number()) -> ok.
 track_metric(Key, Context, Data, Metric) ->
-    track_metric(Key, ensure_context(Context), Data, Metric, ?DEFAULT_INSTANCE_NAME).
+    track_metric(Key, Context, Data, Metric, ?DEFAULT_INSTANCE_NAME).
 
 %% @doc Reports that a context has performed an event, and associates it with a numeric value.
 %%
@@ -327,36 +325,25 @@ track_metric(Key, Context, Data, Metric) ->
 %%
 %% Custom data can also be attached to the event.
 %% @end
--spec track_metric(Key :: binary(), Context :: ldclient_user:user() | ldclient_context:context(), ldclient_event:event_data(), Metric :: number(), Tag :: atom()) -> ok.
+-spec track_metric(Key :: binary(), Context :: ldclient_context:context(), ldclient_event:event_data(), Metric :: number(), Tag :: atom()) -> ok.
 track_metric(Key, Context, Data, Metric, Tag) ->
-    ConvertedContext = ensure_context(Context),
-    when_is_valid_context(ConvertedContext, false, fun() ->
-        Event = ldclient_event:new_custom(Key, ensure_context(Context), Data, Metric),
+    when_is_valid_context(track_metric, Context, fun() ->
+        Event = ldclient_event:new_custom(Key, Context, Data, Metric),
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
 
-%% @doc Take a context or a context and return a context.
+%% @doc Call a function when the context is valid for an event. Otherwise log a warning and return ok.
 %%
-%% If the context cannot be converted, then
+%% The context must have a kind and a key. An empty key is not valid.
+%% @private
 %% @end
--spec ensure_context(UserOrContext :: ldclient_user:user() | ldclient_context:context()) -> ldclient_context:context().
-ensure_context(#{kind := _Kind} = ContextOrContext) -> ContextOrContext;
-ensure_context(UserOrContext) ->
-    case maps:is_key(key, UserOrContext) of
-        %% We allow legacy users to have an empty key, but we log it.
-        false -> ?LOG_WARNING("Context key is blank. Flag evaluation will proceed, but the context will not be stored in Launchdarkly", #{domain => [ldclient]});
-        true -> ok
-    end,
-    ldclient_context:new_from_user(UserOrContext).
-
-%% @doc High order function that calls a function when a context is valid, otherwise returns true.
-%%
-%% @end
--spec when_is_valid_context(Context :: ldclient_context:context(), AllowEmptyKey :: boolean(), Fun :: function()) -> ok.
-when_is_valid_context(Context, AllowEmptyKey, Fun) ->
-    case ldclient_context:is_valid(Context, AllowEmptyKey) of
+-spec when_is_valid_context(Function :: atom(), Context :: ldclient_context:context(), Fun :: function()) -> ok.
+when_is_valid_context(Function, Context, Fun) ->
+    case ldclient_context:is_valid(Context, false) of
         true -> Fun();
-        false -> ok
+        false ->
+            ?LOG_WARNING("~p called with an invalid context; the SDK does not send an event", [Function],
+                #{domain => [ldclient]})
     end.
 
 %% @doc Emit the flag evaluation timing event.

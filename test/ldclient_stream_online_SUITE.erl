@@ -98,7 +98,7 @@ stream_sse_put_no_path(_) ->
 stream_sse_timeout(_) ->
     ok = ldclient:start_instance("sdk-timeout", sdk_options()),
     % Evaluation before SDK is initialized should return client_not_ready with default value
-    {null, foo, {error, client_not_ready}} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+    {null, foo, {error, client_not_ready}} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
     % Wait for SDK to initialize and process initial payload from server
     timer:sleep(6500),
     {FlagSimpleKey, _FlagSimpleBin, FlagSimpleMap} = ldclient_test_utils:get_simple_flag(),
@@ -106,7 +106,7 @@ stream_sse_timeout(_) ->
     [{FlagSimpleKey, ParsedFlagSimpleMap}] = ldclient_storage_ets:all(default, features),
     [] = ldclient_storage_ets:all(default, segments),
     % Evaluation after SDK is initialized should return an expected flag variation value
-    {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+    {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
     ok = ldclient:stop_instance(),
     ok.
 
@@ -122,7 +122,7 @@ stream_sse_read_timeout_reconnects(_) ->
             after 2000 -> ct:fail(no_initial_connection)
             end,
         timer:sleep(300),
-        {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+        {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
         _Second =
             receive {stream_connected, SecondPid} when SecondPid =/= First -> SecondPid
             after 4000 -> ct:fail(no_reconnect_after_read_timeout)
@@ -131,7 +131,7 @@ stream_sse_read_timeout_reconnects(_) ->
         {FlagSimpleKey, _FlagSimpleBin, _FlagSimpleMap} = ldclient_test_utils:get_simple_flag(),
         [{FlagSimpleKey, UpdatedFlag}] = ldclient_storage_ets:all(default, features),
         6 = maps:get(version, UpdatedFlag),
-        {1, false, fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+        {1, false, fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
         ok = ldclient:stop_instance()
     after
         application:unset_env(ldclient, stream_read_timeout_ms),
@@ -152,7 +152,7 @@ stream_sse_heartbeats_keep_connection_alive(_) ->
         receive {stream_connected, _SecondPid} -> ct:fail(reconnected_despite_heartbeats)
         after 3500 -> ok
         end,
-        {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+        {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
         ok = ldclient:stop_instance()
     after
         application:unset_env(ldclient, stream_read_timeout_ms),

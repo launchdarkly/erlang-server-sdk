@@ -99,4 +99,4 @@ bounds_cache_on_ingest(_) ->
 %%====================================================================
 
 context(Key) ->
-    ldclient_context:new_from_user(#{key => Key}).
+    ldclient_context:new(Key).

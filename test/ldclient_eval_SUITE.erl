@@ -76,7 +76,9 @@
     no_events_for_invalid_context/1,
     unknown_flag_with_invalid_context/1,
     invalid_context_does_not_crash_the_event_server/1,
-    exception_with_invalid_context_sends_no_event/1
+    exception_with_invalid_context_sends_no_event/1,
+    map_without_kind_is_an_invalid_context/1,
+    all_flags_state_with_map_without_kind_has_no_values/1
 ]).
 
 %%====================================================================
@@ -150,7 +152,9 @@ all() ->
         no_events_for_invalid_context,
         unknown_flag_with_invalid_context,
         invalid_context_does_not_crash_the_event_server,
-        exception_with_invalid_context_sends_no_event
+        exception_with_invalid_context_sends_no_event,
+        map_without_kind_is_an_invalid_context,
+        all_flags_state_with_map_without_kind_has_no_values
     ].
 
 init_per_suite(Config) ->
@@ -193,6 +197,19 @@ create_flags() ->
 
 extract_events(Events) ->
     extract_events(Events, false).
+
+%% Maps without a kind. Some of them have the legacy user format.
+maps_without_kind() ->
+    [
+        #{key => <<"no-kind">>},
+        #{key => <<"no-kind">>, name => <<"Tester">>, first_name => <<"Tester">>, country => <<"gb">>},
+        #{key => <<"no-kind">>, custom => #{<<"kind">> => <<"org">>, <<"key">> => <<"other-key">>}},
+        #{<<"key">> => <<"no-kind">>, <<"anonymous">> => true}
+    ].
+
+%% The flag values in an all flags state. The keys that start with $ hold metadata.
+flag_values(State) ->
+    maps:filter(fun(<<"$", _/binary>>, _) -> false; (_, _) -> true end, State).
 
 extract_events(Events, false) ->
     [
@@ -1386,3 +1403,30 @@ invalid_context_does_not_crash_the_event_server(_) ->
     false = ldclient:variation(<<"keep-it-off">>, #{kind => <<"user">>, key => <<"still-fine">>}, true),
     _ = sys:get_state(Pid),
     Pid = whereis(ServerName).
+
+map_without_kind_is_an_invalid_context(_) ->
+    %% A valid context with the same key gets the off variation of this flag.
+    {{1, false, off}, [_]} =
+        ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, ldclient_context:new(<<"no-kind">>), "foo"),
+    lists:foreach(fun(Map) ->
+        {{null, "foo", {error, user_not_specified}}, []} =
+            ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, Map, "foo"),
+        "foo" = ldclient:variation(<<"keep-it-off">>, Map, "foo"),
+        {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Map, "foo")
+    end, maps_without_kind()).
+
+all_flags_state_with_map_without_kind_has_no_values(_) ->
+    %% A valid context with the same key gets flag values.
+    #{flag_values := ValidValues} = ldclient:all_flags_state(ldclient_context:new(<<"no-kind">>)),
+    true = lists:any(fun(Value) -> Value =/= null end, maps:values(ValidValues)),
+    ValidState = ldclient:all_flags_state(ldclient_context:new(<<"no-kind">>), #{with_reasons => true}, default),
+    true = lists:any(fun(Value) -> Value =/= null end, maps:values(flag_values(ValidState))),
+    lists:foreach(fun(Map) ->
+        #{flag_values := Values} = ldclient:all_flags_state(Map),
+        [] = [Value || Value <- maps:values(Values), Value =/= null],
+        State = ldclient:all_flags_state(Map, #{with_reasons => true}, default),
+        [] = [Value || Value <- maps:values(flag_values(State)), Value =/= null],
+        FlagsState = maps:get(<<"$flagsState">>, State, #{}),
+        [] = [Reason || #{<<"reason">> := Reason} <- maps:values(FlagsState),
+            Reason =/= #{kind => <<"ERROR">>, errorKind => <<"USER_NOT_SPECIFIED">>}]
+    end, maps_without_kind()).

@@ -311,7 +311,7 @@ identify_and_custom_at_capacity_are_dropped_by_the_server(_) ->
         wait_for_event_count(Tag, 1),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"second">>), #{}),
         %% The context was noticed by the first identify, so no index event.
-        Custom = ldclient_event:new_custom(<<"metric">>, ldclient_context:new_from_user(#{key => <<"first">>}), undefined),
+        Custom = ldclient_event:new_custom(<<"metric">>, ldclient_context:new(<<"first">>), undefined),
         ok = ldclient_event_server:add_event(Tag, Custom, #{}),
         ok = ldclient_event_server:flush(Tag),
         receive
@@ -562,7 +562,7 @@ preserves_summary_when_shedding(_) ->
             5,
             <<"variation-value-5">>,
             <<"default-value">>,
-            ldclient_context:new_from_user(#{key => Key}),
+            ldclient_context:new(Key),
             target_match,
             Flag
         )
@@ -702,7 +702,7 @@ feature_requests_shed_when_inbox_full(_) ->
         {_Key, _Json, FlagMap} = ldclient_test_utils:get_simple_flag(),
         Flag = ldclient_flag:new(FlagMap),
         Eval = fun(Key) ->
-            ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, ldclient_context:new_from_user(#{key => Key}), target_match, Flag)
+            ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, ldclient_context:new(Key), target_match, Flag)
         end,
         %% Freeze the server so nothing is dequeued while we cast.
         ok = sys:suspend(ServerName),
@@ -800,7 +800,7 @@ capacity_drops_reported_once_per_flush(_) ->
         {_Key, _Json, FlagMap} = ldclient_test_utils:get_simple_flag(),
         Flag = ldclient_flag:new(FlagMap),
         Events = [
-            ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, ldclient_context:new_from_user(#{key => Key}), target_match, Flag)
+            ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, ldclient_context:new(Key), target_match, Flag)
          || Key <- [<<"d1">>, <<"d2">>, <<"d3">>, <<"d4">>, <<"d5">>]
         ],
         [ok = ldclient_event_server:add_event(Tag, E, #{}) || E <- Events],
@@ -837,7 +837,7 @@ unencodable_events_do_not_lose_the_batch(_) ->
     ),
     register_collector(),
     try
-        Ctx = ldclient_context:new_from_user(#{key => <<"enc-bad">>}),
+        Ctx = ldclient_context:new(<<"enc-bad">>),
         Bad = ldclient_event:new_custom(<<"bad-data">>, Ctx, #{<<"v">> => {not_json, 1}}),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"enc-ok">>), #{}),
         ok = ldclient_event_server:add_event(Tag, Bad, #{}),
@@ -871,7 +871,7 @@ function_clause_terms_do_not_lose_the_batch(_) ->
     ),
     register_collector(),
     try
-        Ctx = ldclient_context:new_from_user(#{key => <<"fc-bad">>}),
+        Ctx = ldclient_context:new(<<"fc-bad">>),
         Bad = ldclient_event:new_custom(<<"bad-data">>, Ctx, #{"plan" => <<"pro">>}),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"fc-ok">>), #{}),
         ok = ldclient_event_server:add_event(Tag, Bad, #{}),
@@ -905,7 +905,7 @@ unencodable_default_keeps_the_summary(_) ->
     ),
     register_collector(),
     try
-        Ctx = ldclient_context:new_from_user(#{key => <<"def-ok">>}),
+        Ctx = ldclient_context:new(<<"def-ok">>),
         BadDefault = #{"a" => 1},
         Eval = ldclient_event:new_for_unknown_flag(<<"abc">>, Ctx, BadDefault, {error, flag_not_found}),
         ok = ldclient_event_server:add_event(Tag, Eval, #{}),
@@ -1389,7 +1389,7 @@ capacity_drops_are_reported_when_the_server_restarts(_) ->
         {_Key, _Json, FlagMap} = ldclient_test_utils:get_simple_flag(),
         Flag = ldclient_flag:new(FlagMap),
         lists:foreach(fun(I) ->
-            Ctx = ldclient_context:new_from_user(#{key => <<"x", (integer_to_binary(I))/binary>>}),
+            Ctx = ldclient_context:new(<<"x", (integer_to_binary(I))/binary>>),
             ok = ldclient_event_server:add_event(Tag, ldclient_event:new_flag_eval(5, <<"v">>, <<"d">>, Ctx, target_match, Flag), #{})
         end, lists:seq(1, 10)),
         ok = wait_until(fun() -> maps:get(dropped, sys:get_state(ServerName)) > 0 end, 100),
@@ -1424,7 +1424,7 @@ published_counts_only_sent_events(_) ->
     ),
     register_collector(),
     try
-        Ctx = ldclient_context:new_from_user(#{key => <<"pub-bad">>}),
+        Ctx = ldclient_context:new(<<"pub-bad">>),
         Bad = ldclient_event:new_custom(<<"bad-data">>, Ctx, #{<<"v">> => {not_json, 1}}),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"pub-ok">>), #{}),
         ok = ldclient_event_server:add_event(Tag, Bad, #{}),
@@ -1468,7 +1468,7 @@ unencodable_drop_reported_once_across_retry(_) ->
     ok = ldclient:start_instance("sdk-key-events-fail", Tag, instance_options(#{})),
     register_collector(),
     try
-        Ctx = ldclient_context:new_from_user(#{key => <<"retry-bad">>}),
+        Ctx = ldclient_context:new(<<"retry-bad">>),
         Bad = ldclient_event:new_custom(<<"bad-data">>, Ctx, #{"plan" => <<"pro">>}),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"retry-ok">>), #{}),
         ok = ldclient_event_server:add_event(Tag, Bad, #{}),
@@ -1755,7 +1755,7 @@ receive_send_error(Tag, Type) ->
     end.
 
 identify_event(Key) ->
-    ldclient_event:new_identify(ldclient_context:new_from_user(#{key => Key})).
+    ldclient_event:new_identify(ldclient_context:new(Key)).
 
 wait_for_event_count(Tag, Expected) ->
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),

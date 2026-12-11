@@ -12,7 +12,9 @@
 
 -export([
     init_with_all_options/0,
-    use_variation_with_all_types_context/0
+    use_variation_with_all_types_context/0,
+    use_every_client_function_with_contexts/0,
+    use_variation_with_context_from_map/0
 ]).
 
 init_with_all_options() ->
@@ -70,3 +72,28 @@ use_variation_with_all_types_context() ->
             <<"object">> => #{<<"a">> => <<"b">>}
         },
         ldclient_context:new(<<"org-key">>, <<"org">>)))))))), false).
+
+use_every_client_function_with_contexts() ->
+    Context = ldclient_context:new(<<"user-key">>),
+    MultiContext = ldclient_context:new_multi_from([Context, ldclient_context:new(<<"org-key">>, <<"org">>)]),
+    _ = ldclient:variation(<<"flag-key">>, Context, false),
+    _ = ldclient:variation(<<"flag-key">>, MultiContext, false, instance_name),
+    _ = ldclient:variation_detail(<<"flag-key">>, Context, false),
+    _ = ldclient:variation_detail(<<"flag-key">>, MultiContext, false, instance_name),
+    _ = ldclient:all_flags_state(Context),
+    _ = ldclient:all_flags_state(MultiContext, instance_name),
+    _ = ldclient:all_flags_state(Context, #{with_reasons => true, client_side_only => false}, instance_name),
+    ok = ldclient:identify(Context),
+    ok = ldclient:identify(MultiContext, instance_name),
+    ok = ldclient:track(<<"event-key">>, Context, #{}),
+    ok = ldclient:track(<<"event-key">>, MultiContext, #{<<"amount">> => 2}, instance_name),
+    ok = ldclient:track_metric(<<"event-key">>, Context, null, 1.5),
+    ok = ldclient:track_metric(<<"event-key">>, MultiContext, #{}, 2, instance_name).
+
+use_variation_with_context_from_map() ->
+    ldclient:variation(<<"flag-key">>, ldclient_context:new_from_map(#{
+        key => <<"user-key">>,
+        kind => <<"user">>,
+        name => <<"Sandy">>,
+        attributes => #{email => <<"sandy@example.com">>}
+    }), false).
