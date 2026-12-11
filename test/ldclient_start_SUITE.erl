@@ -9,7 +9,12 @@
 %%====================================================================
 all() ->
     [
-        test_already_running_client
+        test_already_running_client,
+        start_for_a_running_tag_keeps_its_settings,
+        concurrent_starts_for_different_tags_keep_both_settings,
+        failed_start_keeps_the_settings_of_a_concurrent_start,
+        stop_during_a_start_stops_the_started_instance,
+        failed_stop_raises_in_the_caller
     ].
 
 init_per_suite(Config) ->
@@ -20,24 +25,155 @@ end_per_suite(_) ->
     ok = application:stop(ldclient).
 
 init_per_testcase(_, Config) ->
-    Options = #{
-        send_events => false,
-        feature_store => ldclient_storage_map,
-        datasource => testdata
-    },
-    ldclient:start_instance("", Options),
+    ldclient:start_instance("", instance_options(#{})),
     Config.
 
 end_per_testcase(_, _Config) ->
     ldclient:stop_all_instances().
 
 %%====================================================================
+%% Helpers
+%%====================================================================
+
+instance_options(Extra) ->
+    maps:merge(#{
+        send_events => false,
+        feature_store => ldclient_storage_map,
+        datasource => testdata
+    }, Extra).
+
+%% Options for an instance whose only event worker waits for the test in
+%% the dispatcher init. The start of the instance waits too.
+gated_options() ->
+    instance_options(#{
+        events_dispatcher => ldclient_event_dispatch_gated,
+        events_flush_workers => 1
+    }).
+
+start_async(Tag, SdkKey, Options) ->
+    async(fun() -> ldclient:start_instance(SdkKey, Tag, Options) end).
+
+%% Run Fun in a new process. Use await/1 to get its result.
+async(Fun) ->
+    spawn_monitor(fun() -> exit({result, Fun()}) end).
+
+await({Pid, Ref}) ->
+    receive
+        {'DOWN', Ref, process, Pid, {result, Result}} -> Result;
+        {'DOWN', Ref, process, Pid, Reason} -> {crashed, Reason}
+    after 10000 ->
+        ct:fail("~p did not return: ~p", [Pid, process_info(Pid, current_stacktrace)])
+    end.
+
+await_dispatcher_init(Tag) ->
+    receive
+        {dispatcher_init, Tag, Pid} -> Pid
+    after 5000 ->
+        ct:fail("The event dispatcher of ~p did not start", [Tag])
+    end.
+
+%% Wait until the process waits for the reply to a gen_server call.
+wait_until_waiting_for_reply({Pid, _Ref}) ->
+    wait_until_waiting_for_reply(Pid, 1000).
+
+wait_until_waiting_for_reply(Pid, 0) ->
+    ct:fail("~p did not wait for a reply: ~p", [Pid, process_info(Pid, current_stacktrace)]);
+wait_until_waiting_for_reply(Pid, Retries) ->
+    case process_info(Pid, [current_function, status]) of
+        [{current_function, {gen, do_call, 4}}, {status, waiting}] ->
+            ok;
+        _ ->
+            timer:sleep(5),
+            wait_until_waiting_for_reply(Pid, Retries - 1)
+    end.
+
+%%====================================================================
 %% Tests
 %%====================================================================
 
 test_already_running_client(_) ->
-    {error, already_started, _} = ldclient:start_instance("", #{
-        send_events => false,
-        feature_store => ldclient_storage_map,
-        datasource => testdata
-    }).
+    {error, already_started, _} = ldclient:start_instance("", instance_options(#{})).
+
+%% A start for a running tag returns the running instance and does not
+%% change the settings of that instance.
+start_for_a_running_tag_keeps_its_settings(_) ->
+    InstanceId = ldclient_config:get_value(default, instance_id),
+    {error, already_started, Pid} =
+        ldclient:start_instance("other-sdk-key", instance_options(#{offline => true})),
+    Pid = whereis(ldclient_instance_default),
+    "" = ldclient_config:get_value(default, sdk_key),
+    InstanceId = ldclient_config:get_value(default, instance_id),
+    false = ldclient:is_offline(default).
+
+%% Two starts for different tags keep the settings of both instances. The
+%% test suspends the application controller, which applies each write of
+%% the settings. Thus the second start runs while the write of the first
+%% start waits.
+concurrent_starts_for_different_tags_keep_both_settings(_) ->
+    Controller = whereis(application_controller),
+    true = erlang:suspend_process(Controller),
+    {First, Second} =
+        try
+            F = start_async(first_tag, "first-sdk-key", instance_options(#{})),
+            ok = wait_until_waiting_for_reply(F),
+            S = start_async(second_tag, "second-sdk-key", instance_options(#{})),
+            ok = wait_until_waiting_for_reply(S),
+            {F, S}
+        after
+            true = erlang:resume_process(Controller)
+        end,
+    ok = await(First),
+    ok = await(Second),
+    "first-sdk-key" = ldclient_config:get_value(first_tag, sdk_key),
+    "second-sdk-key" = ldclient_config:get_value(second_tag, sdk_key).
+
+%% A start fails while a second start for the same tag waits. The failure
+%% does not remove the settings of the second start, which succeeds.
+failed_start_keeps_the_settings_of_a_concurrent_start(_) ->
+    Tag = raced_tag,
+    ok = ldclient_event_dispatch_gated:set_gate(Tag, self()),
+    try
+        First = start_async(Tag, "first-sdk-key", gated_options()),
+        Init = await_dispatcher_init(Tag),
+        Second = start_async(Tag, "second-sdk-key", instance_options(#{})),
+        ok = wait_until_waiting_for_reply(Second),
+        Init ! {release, fail},
+        {error, start_failed, _} = await(First),
+        ok = await(Second),
+        true = lists:member(Tag, ldclient_config:get_registered_tags()),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        false = ldclient:is_offline(Tag)
+    after
+        ldclient_event_dispatch_gated:clear_gate(Tag)
+    end.
+
+%% A stop for a tag that is starting waits until the start is complete.
+%% Then it stops the instance, and the tag can start again.
+stop_during_a_start_stops_the_started_instance(_) ->
+    Tag = stopped_tag,
+    ok = ldclient_event_dispatch_gated:set_gate(Tag, self()),
+    try
+        Starter = start_async(Tag, "sdk-key", gated_options()),
+        Init = await_dispatcher_init(Tag),
+        Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        ok = wait_until_waiting_for_reply(Stopper),
+        Init ! {release, ok},
+        ok = await(Starter),
+        ok = await(Stopper),
+        false = lists:member(Tag, ldclient_config:get_registered_tags()),
+        undefined = whereis(ldclient_instance_stopped_tag),
+        ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
+        ok = ldclient:stop_instance(Tag)
+    after
+        ldclient_event_dispatch_gated:clear_gate(Tag)
+    end.
+
+%% A stop that fails raises its error in the caller. The process that runs
+%% starts and stops continues, and later starts and stops work.
+failed_stop_raises_in_the_caller(_) ->
+    Server = whereis(ldclient_instance),
+    true = is_pid(Server),
+    {'EXIT', _} = (catch ldclient:stop_instance(never_started_tag)),
+    Server = whereis(ldclient_instance),
+    ok = ldclient:start_instance("sdk-key", later_tag, instance_options(#{})),
+    ok = ldclient:stop_instance(later_tag).

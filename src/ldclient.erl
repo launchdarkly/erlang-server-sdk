@@ -122,7 +122,8 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %%
 %% Returns `{error, already_started, Pid}' when an instance with this tag is
 %% running, and `{error, already_started, restarting}' while the instance
-%% restarts. Returns `{error, start_failed, Reason}' when the instance cannot
+%% restarts. In both cases, the instance keeps the options that it started
+%% with. Returns `{error, start_failed, Reason}' when the instance cannot
 %% start. In that case no part of the instance stays running.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->

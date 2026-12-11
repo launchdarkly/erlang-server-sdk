@@ -310,6 +310,10 @@ get_value(Tag, Key) when is_atom(Tag), is_atom(Key) ->
 
 %% @doc Register settings for a new client instance
 %%
+%% This function reads the settings of all instances, changes them and
+%% writes them back. Two calls of `register/2' or `unregister/1' at the
+%% same time can lose a change. `ldclient_instance' makes these calls from
+%% one process.
 %% @end
 -spec register(Tag :: atom(), Settings :: instance()) -> ok.
 register(Tag, Settings) when is_atom(Tag), is_map(Settings) ->
@@ -319,6 +323,8 @@ register(Tag, Settings) when is_atom(Tag), is_map(Settings) ->
 
 %% @doc Unregister settings for a client instance
 %%
+%% Like `register/2', this function is not safe to call at the same time as
+%% another `register/2' or `unregister/1'.
 %% @end
 -spec unregister(Tag :: atom()) -> ok.
 unregister(Tag) when is_atom(Tag) ->

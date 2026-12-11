@@ -98,3 +98,25 @@ A handler filter does not change the log level. To send the SDK's informational 
 #### Replacing an `error_logger` report handler
 
 If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the domain filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
+
+### Understanding changes to starting a running instance
+
+**In 4.0, a `start_instance` call for a tag that is already in use does not change the instance with that tag.** The call returns an `already_started` error, and the instance keeps the options that it started with.
+
+In 3.x, the call returned the same error, but first it replaced the settings of the running instance with the new options. The instance then used a mix of its old and new options. Evaluations used the new `feature_store` option immediately, and `ldclient:is_offline/1` and `ldclient:initialized/1` used the new `offline` option. Each SDK process of the instance used the new options, such as the SDK key, after it restarted.
+
+In 4.0, the SDK runs calls to `start_instance` and `stop_instance` one at a time, for all tags. A start that takes a long time delays the other calls until it completes.
+
+#### Changing the options of a running instance
+
+If your application calls `start_instance` again to change the options of a running instance, stop the instance first. Then start it with the new options:
+
+```erlang
+ok = ldclient:stop_instance(Tag),
+ok = ldclient:start_instance(SdkKey, Tag, NewOptions).
+```
+
+```elixir
+:ok = :ldclient.stop_instance(tag)
+:ok = :ldclient.start_instance(sdk_key, tag, new_options)
+```
