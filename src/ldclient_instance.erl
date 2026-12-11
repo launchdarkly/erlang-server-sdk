@@ -1,10 +1,17 @@
 %%-------------------------------------------------------------------
 %% @doc `ldclient_instance' module
+%%
+%% Starts and stops client instances. One registered process runs all
+%% starts and stops, one at a time. Thus a start or a stop cannot see an
+%% instance that another call has only partly started or stopped. Also, only
+%% this process writes the settings of the instances.
 %% @private
 %% @end
 %%-------------------------------------------------------------------
 
 -module(ldclient_instance).
+
+-behaviour(gen_server).
 
 %% API
 -export([start/3]).
@@ -12,6 +19,12 @@
 -export([stop_all/0]).
 -export([update_processor_initialized/1]).
 -export([feature_store_initialized/1]).
+
+%% Supervision
+-export([start_link/0, init/1]).
+
+%% Behavior callbacks
+-export([handle_call/3, handle_cast/2]).
 
 -type options() :: #{
     base_uri => string(),
@@ -56,21 +69,151 @@
 
 -export_type([options/0]).
 
+-type state() :: #{}.
+
+-type request() :: {start, Tag :: atom(), Settings :: map()} | {stop, Tag :: atom()} | stop_all.
+
+-type reply() :: {ok, term()} | {exception, error | exit | throw, term(), erlang:stacktrace()}.
+
 %%===================================================================
 %% API
 %%===================================================================
 
 %% @doc Start a client instance
 %%
+%% A start for a tag that is running or restarting does not change the
+%% settings of that instance.
 %% @end
 -spec start(Tag :: atom(), SdkKey :: string(), Options :: options()) ->
     ok | {error, already_started | start_failed, term()}.
 start(Tag, SdkKey, Options) ->
     % Parse options into settings
     Settings = ldclient_config:parse_options(SdkKey, Options),
+    call({start, Tag, Settings}).
+
+%% @doc Stop a client instance
+%%
+%% @end
+-spec stop(Tag :: atom()) -> ok.
+stop(Tag) when is_atom(Tag) ->
+    call({stop, Tag}).
+
+%% @doc Stop all client instances
+%%
+%% @end
+-spec stop_all() -> ok.
+stop_all() ->
+    call(stop_all).
+
+%% @doc Whether an instance's update processor has initialized
+%%
+%% @end
+-spec update_processor_initialized(Tag :: atom()) -> boolean().
+update_processor_initialized(Tag) ->
+    ldclient_update_processor_state:get_initialized_state(Tag).
+
+%% @doc Whether an instance's feature store has initialized
+%%
+%% @end
+-spec feature_store_initialized(Tag :: atom()) -> boolean().
+feature_store_initialized(Tag) ->
+    ldclient_update_processor_state:get_storage_initialized_state(Tag).
+
+%%===================================================================
+%% Supervision
+%%===================================================================
+
+%% @doc Starts the server that starts and stops the client instances
+%%
+%% @end
+-spec start_link() ->
+    {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
+start_link() ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
+
+-spec init(Args :: term()) -> {ok, State :: state()}.
+init([]) ->
+    {ok, #{}}.
+
+%%===================================================================
+%% Behavior callbacks
+%%===================================================================
+
+-spec handle_call(Request :: term(), From :: gen_server:from(), State :: state()) ->
+    {reply, Reply :: reply(), NewState :: state()}.
+handle_call(Request, _From, State) ->
+    %% The caller raises the exception of a failed request again. This
+    %% process continues, so a failed request does not use up the restarts
+    %% that ldclient_sup allows.
+    Reply =
+        try
+            {ok, handle_request(Request)}
+        catch
+            Class:Reason:Stacktrace -> {exception, Class, Reason, Stacktrace}
+        end,
+    {reply, Reply, State}.
+
+-spec handle_cast(Request :: term(), State :: state()) -> {noreply, NewState :: state()}.
+handle_cast(_Request, State) ->
+    {noreply, State}.
+
+%%===================================================================
+%% Internal functions
+%%===================================================================
+
+%% @doc Run a request in the instance server and return its result
+%% @private
+%%
+%% The call has no timeout because the request waits for supervisors, and
+%% supervisor calls have no timeout. An exception in the request occurs
+%% again in the caller.
+%% @end
+-spec call(Request :: request()) -> term().
+call(Request) ->
+    case gen_server:call(?MODULE, Request, infinity) of
+        {ok, Result} -> Result;
+        {exception, Class, Reason, Stacktrace} -> erlang:raise(Class, Reason, Stacktrace)
+    end.
+
+-spec handle_request(Request :: request()) -> term().
+handle_request({start, Tag, Settings}) ->
+    do_start(Tag, Settings);
+handle_request({stop, Tag}) ->
+    do_stop(Tag);
+handle_request(stop_all) ->
+    lists:foreach(fun do_stop/1, ldclient_config:get_registered_tags()).
+
+%% @doc Start a client instance if its tag is free
+%% @private
+%%
+%% Only this process adds instances to `ldclient_sup'. Thus no other start
+%% can claim the tag between this check and the start of the instance.
+%% @end
+-spec do_start(Tag :: atom(), Settings :: map()) ->
+    ok | {error, already_started | start_failed, term()}.
+do_start(Tag, Settings) ->
+    SupName = get_ref_from_tag(instance, Tag),
+    %% An instance that exists keeps its settings.
+    case lists:keyfind(SupName, 1, supervisor:which_children(ldclient_sup)) of
+        {SupName, Pid, _, _} when is_pid(Pid) ->
+            {error, already_started, Pid};
+        {SupName, _, _, _} ->
+            %% The supervisor of the instance is between restart attempts.
+            {error, already_started, restarting};
+        false ->
+            start_new(Tag, SupName, Settings)
+    end.
+
+%% @doc Start a client instance for a free tag
+%% @private
+%%
+%% @end
+-spec start_new(Tag :: atom(), SupName :: atom(), Settings :: map()) ->
+    ok | {error, start_failed, term()}.
+start_new(Tag, SupName, Settings) ->
+    % The processes of the instance read the settings when they start
     ok = ldclient_config:register(Tag, Settings),
     % Start instance supervisor
-    SupName = get_ref_from_tag(instance, Tag),
     UpdateSupName = get_ref_from_tag(instance_stream, Tag),
     UpdateWorkerModule = get_update_processor(Settings),
     EventsSupName = get_ref_from_tag(instance_events, Tag),
@@ -90,12 +233,6 @@ start(Tag, SdkKey, Options) ->
             % Start stream client
             true = ldclient_update_processor_state:create_initialized_state(Tag, false),
             start_updater(UpdateSupName, UpdateWorkerModule, Tag);
-        {error, {already_started, Pid}} ->
-            {error, already_started, Pid};
-        {error, already_present} ->
-            %% The instance exists but its supervisor is between restart
-            %% attempts; it keeps its settings.
-            {error, already_started, restarting};
         {error, Reason} ->
             %% Nothing of the instance exists once its supervisor failed to
             %% start, except the settings registered above.
@@ -104,10 +241,11 @@ start(Tag, SdkKey, Options) ->
     end.
 
 %% @doc Stop a client instance
+%% @private
 %%
 %% @end
--spec stop(Tag :: atom()) -> ok.
-stop(Tag) when is_atom(Tag) ->
+-spec do_stop(Tag :: atom()) -> ok.
+do_stop(Tag) ->
     % TODO only stop stream instance if it's running
     % Terminate stream
     StreamSupName = get_ref_from_tag(instance_stream, Tag),
@@ -123,32 +261,6 @@ stop(Tag) when is_atom(Tag) ->
     ldclient_update_processor_state:delete_storage_initialized_state(Tag),
     ldclient_update_processor_state:delete_warning_states(Tag),
     ldclient_config:unregister(Tag).
-
-%% @doc Stop all client instances
-%%
-%% @end
--spec stop_all() -> ok.
-stop_all() ->
-    Tags = ldclient_config:get_registered_tags(),
-    lists:foreach(fun stop/1, Tags).
-
-%% @doc Whether an instance's update processor has initialized
-%%
-%% @end
--spec update_processor_initialized(Tag :: atom()) -> boolean().
-update_processor_initialized(Tag) ->
-    ldclient_update_processor_state:get_initialized_state(Tag).
-
-%% @doc Whether an instance's feature store has initialized
-%%
-%% @end
--spec feature_store_initialized(Tag :: atom()) -> boolean().
-feature_store_initialized(Tag) ->
-    ldclient_update_processor_state:get_storage_initialized_state(Tag).
-
-%%===================================================================
-%% Internal functions
-%%===================================================================
 
 %% @doc Get a supervisor registration name for a given tag
 %% @private

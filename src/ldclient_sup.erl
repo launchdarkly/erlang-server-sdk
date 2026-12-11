@@ -25,4 +25,15 @@ start_link() ->
 init([]) ->
     MaxRestart = 10,
     MaxTime = 3600,
-    {ok, {{one_for_one, MaxRestart, MaxTime}, []}}.
+    %% The instance server starts and stops the client instances, which this
+    %% supervisor adds as children. It starts before the instances, so it
+    %% stops after them.
+    InstanceServer = #{
+        id => ldclient_instance,
+        start => {ldclient_instance, start_link, []},
+        restart => permanent,
+        shutdown => 5000,
+        type => worker,
+        modules => [ldclient_instance]
+    },
+    {ok, {{one_for_one, MaxRestart, MaxTime}, [InstanceServer]}}.
