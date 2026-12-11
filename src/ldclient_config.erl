@@ -104,6 +104,7 @@
     cache_ttl => integer(), % Any negative integer is parsed as an infinite TTL, zero is parsed as testing mode
     use_ldd => boolean(),
     send_events => boolean(),
+    compress_events => boolean(),
     file_datasource => boolean(),
     file_paths => [string() | binary()],
     file_auto_update => boolean(),
@@ -157,6 +158,7 @@
 -define(DEFAULT_CACHE_TTL, 15).
 -define(DEFAULT_USE_LDD, false).
 -define(DEFAULT_SEND_EVENTS, true).
+-define(DEFAULT_COMPRESS_EVENTS, true).
 -define(DEFAULT_FILE_DATASOURCE, false).
 -define(DEFAULT_FILE_PATHS, []).
 -define(DEFAULT_FILE_AUTO_UPDATE, false).
@@ -227,6 +229,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     RedisPrefix = maps:get(redis_prefix, Options, ?DEFAULT_REDIS_PREFIX),
     CacheTtl = maps:get(cache_ttl, Options, ?DEFAULT_CACHE_TTL),
     SendEvents = maps:get(send_events, Options, ?DEFAULT_SEND_EVENTS),
+    CompressEvents = boolean_option(compress_events, Options, ?DEFAULT_COMPRESS_EVENTS),
     FileDataSource = maps:get(file_datasource, Options, ?DEFAULT_FILE_DATASOURCE),
     FilePaths = maps:get(file_paths, Options, ?DEFAULT_FILE_PATHS),
     FileAutoUpdate = maps:get(file_auto_update, Options, ?DEFAULT_FILE_AUTO_UPDATE),
@@ -276,6 +279,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
         cache_ttl => CacheTtl,
         use_ldd => UseLdd,
         send_events => SendEvents,
+        compress_events => CompressEvents,
         file_datasource => FileDataSource,
         file_paths => FilePaths,
         file_auto_update => FileAutoUpdate,
@@ -538,6 +542,16 @@ interval_option(Key, Options, Default) ->
 bounded_integer_option(Key, Options, Default, Max) ->
     case maps:get(Key, Options, Default) of
         Value when is_integer(Value), Value >= 1, Value =< Max -> Value;
+        Invalid -> warn_invalid_option(Key, Invalid, Default), Default
+    end.
+
+%% @doc Read an option that must be `true' or `false'; otherwise warn and use
+%% the default.
+%% @private
+-spec boolean_option(Key :: atom(), Options :: map(), Default :: boolean()) -> boolean().
+boolean_option(Key, Options, Default) ->
+    case maps:get(Key, Options, Default) of
+        Value when is_boolean(Value) -> Value;
         Invalid -> warn_invalid_option(Key, Invalid, Default), Default
     end.
 

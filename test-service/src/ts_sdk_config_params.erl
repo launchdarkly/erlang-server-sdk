@@ -58,7 +58,8 @@
     enable_diagnostics => true | false | undefined, %% Not supported
     all_attributes_private => true | false | undefined,
     global_private_attributes => [any()] | undefined,
-    flush_interval_ms => pos_integer() | undefined
+    flush_interval_ms => pos_integer() | undefined,
+    enable_gzip => boolean() | undefined
 }.
 
 -type sdk_config_tags_params() :: #{
@@ -179,6 +180,7 @@ parse_config_events_params(#{<<"events">> := EventParams} = _Params) when EventP
     AllAttributesPrivate = map_get_null_default(<<"allAttributesPrivate">>, EventParams, undefined),
     GlobalPrivateAttributes = map_get_null_default(<<"globalPrivateAttributes">>, EventParams, undefined),
     FlushIntervalMS = map_get_null_default(<<"flushIntervalMs">>, EventParams, undefined),
+    EnableGzip = map_get_null_default(<<"enableGzip">>, EventParams, undefined),
     #{
         enabled => true,
         base_uri => BaseUri,
@@ -186,7 +188,8 @@ parse_config_events_params(#{<<"events">> := EventParams} = _Params) when EventP
         enable_diagnostics => EnableDiagnostics,
         all_attributes_private => AllAttributesPrivate,
         global_private_attributes => GlobalPrivateAttributes,
-        flush_interval_ms => FlushIntervalMS
+        flush_interval_ms => FlushIntervalMS,
+        enable_gzip => EnableGzip
     };
 %% Events are disabled when the events configuration is omitted or null.
 parse_config_events_params(_Params) ->
@@ -197,7 +200,8 @@ parse_config_events_params(_Params) ->
         enable_diagnostics => undefined,
         all_attributes_private => undefined,
         global_private_attributes => undefined,
-        flush_interval_ms => undefined
+        flush_interval_ms => undefined,
+        enable_gzip => undefined
     }.
 
 parse_config_tls_params(#{<<"tls">> := TlsParams} = _Params) when is_map(TlsParams) ->
@@ -214,7 +218,8 @@ parse_config_tls_params(_Params) ->
 to_ldclient_options(Configuration) ->
     WithServiceEndpoints = add_service_endpoints(Configuration, #{}),
     WithSendEvents = add_send_events(Configuration, WithServiceEndpoints),
-    WithEventsUri = add_events_uri(Configuration, WithSendEvents),
+    WithCompressEvents = add_compress_events(Configuration, WithSendEvents),
+    WithEventsUri = add_events_uri(Configuration, WithCompressEvents),
     WithStreamUri = add_stream_uri(Configuration, WithEventsUri),
     WithEventsCapacity = add_events_capacity(Configuration, WithStreamUri),
     WithPrivateAttributes = add_private_attributes(Configuration, WithEventsCapacity),
@@ -281,6 +286,14 @@ add_service_endpoints(_Configuration, Options) -> Options.
 add_send_events(#{events := #{enabled := false}} = _Configuration, Options) ->
     Options#{send_events => false};
 add_send_events(_Configuration, Options) -> Options.
+
+%% The harness expects compressed events only when it sets enableGzip to true.
+%% The SDK compresses events by default, so every other case turns it off.
+-spec add_compress_events(Configuration :: sdk_config_params(), Options :: map()) -> map().
+add_compress_events(#{events := #{enable_gzip := true}} = _Configuration, Options) ->
+    Options#{compress_events => true};
+add_compress_events(_Configuration, Options) ->
+    Options#{compress_events => false}.
 
 -spec add_stream_retry_delay(Configuration :: sdk_config_params(), Options:: map()) -> map().
 add_stream_retry_delay(#{streaming := #{

@@ -21,7 +21,10 @@
     tls_with_ca_certfile_options/1,
     tls_basic_linux_options/1,
     with_tls_revocation/1,
-    app_info_options/1
+    app_info_options/1,
+    compress_events_defaults_to_true/1,
+    compress_events_can_be_turned_off/1,
+    compress_events_ignores_a_value_that_is_not_a_boolean/1
 ]).
 
 %%====================================================================
@@ -40,7 +43,10 @@ all() ->
         tls_with_ca_certfile_options,
         tls_basic_linux_options,
         with_tls_revocation,
-        app_info_options
+        app_info_options,
+        compress_events_defaults_to_true,
+        compress_events_can_be_turned_off,
+        compress_events_ignores_a_value_that_is_not_a_boolean
     ].
 
 init_per_suite(Config) ->
@@ -195,3 +201,15 @@ app_info_options(_) ->
         #{application => #{version => <<"the-version">>,
         id => MaxLengthId}}).
 
+compress_events_defaults_to_true(_) ->
+    #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{}).
+
+compress_events_can_be_turned_off(_) ->
+    #{compress_events := false} = ldclient_config:parse_options("sdk-key", #{compress_events => false}),
+    #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{compress_events => true}).
+
+%% A value that is not a boolean, such as the string "false", is replaced by
+%% the default.
+compress_events_ignores_a_value_that_is_not_a_boolean(_) ->
+    #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{compress_events => "false"}),
+    #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{compress_events => 0}).

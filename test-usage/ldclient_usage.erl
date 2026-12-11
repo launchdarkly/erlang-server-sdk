@@ -41,6 +41,7 @@ init_with_all_options() ->
         use_ldd => false,
         cache_ttl => 1000,
         send_events => false,
+        compress_events => false,
         file_datasource => true,
         file_paths => ["example1.json", "example2.yml"],
         file_auto_update => true,

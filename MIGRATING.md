@@ -98,3 +98,37 @@ A handler filter does not change the log level. To send the SDK's informational 
 #### Replacing an `error_logger` report handler
 
 If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the domain filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
+
+### Understanding changes to event compression
+
+**Version 4.0 compresses analytics event payloads with gzip by default.** Version 3.x sent them uncompressed. In 4.0, the SDK sends each payload with the `Content-Encoding: gzip` header. The events in the payload do not change.
+
+A compressed payload is much smaller than the JSON, so the SDK uses less network bandwidth to send events. The `size` measurement of the `[ldclient, events, flush]` telemetry event is still the size of the JSON before compression.
+
+#### Why this is a major version
+
+Relay Proxy versions before 8.9 cannot accept compressed events. If your application sends events through one of these versions, the events do not reach LaunchDarkly. Because the new default can stop event delivery for some applications, the change is in a major version.
+
+#### Using the Relay Proxy
+
+If your application sends events through the Relay Proxy, turn off event compression. This is necessary for Relay Proxy versions before 8.9. Relay Proxy 8.9 and later accept compressed events, but they decompress each payload and compress it again. This uses CPU in your application and in the Relay Proxy, and saves little bandwidth on the network between them.
+
+#### Turning off event compression
+
+Set the `compress_events` option to `false` when you start the client:
+
+```erlang
+ldclient:start_instance("sdk-key", #{
+    events_uri => "https://relay.example.com",
+    compress_events => false
+}).
+```
+
+```elixir
+:ldclient.start_instance(~c"sdk-key", %{
+  events_uri: ~c"https://relay.example.com",
+  compress_events: false
+})
+```
+
+The option applies only to the instance that you start with it. For a named instance, pass the options to `ldclient:start_instance/3`.
