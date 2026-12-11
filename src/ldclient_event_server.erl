@@ -16,7 +16,7 @@
 -export([code_change/3, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 %% API
--export([add_event/3, flush/1]).
+-export([add_event/3, flush/1, flush_and_wait/2]).
 
 -type state() :: #{
     tag := atom(),
@@ -33,10 +33,12 @@
     flushing := boolean(),
     flush_remaining := non_neg_integer(),
     deferred_flush := boolean(),
+    window_id := window_id(),
+    waiters := #{window_id() => [waiter()]},
     dropped := non_neg_integer(),
     idle_workers := [pid()],
     busy_workers := #{pid() => in_flight()},
-    retry_batches := [{[ldclient_event:event()], summary_event() | undefined, uuid:uuid()}],
+    retry_batches := [{[ldclient_event:event()], summary_event() | undefined, uuid:uuid(), window_id()}],
     pool_size := pos_integer(),
     housekeeping_interval_ms := pos_integer(),
     housekeeping_timer_ref := reference(),
@@ -53,8 +55,19 @@
 %% service can deduplicate a request that was in fact delivered. `Attempt' is 0
 %% while the batch may still be sent twice, and 1 once its second attempt has
 %% started: the worker is retrying it, or it was re-dispatched after a worker
-%% exit. A batch at attempt 1 whose worker exits is dropped.
--type in_flight() :: {[ldclient_event:event()], summary_event() | undefined, Attempt :: 0 | 1, uuid:uuid()}.
+%% exit. A batch at attempt 1 whose worker exits is dropped. `WindowId' is the
+%% flush window that the batch belongs to.
+-type in_flight() :: {[ldclient_event:event()], summary_event() | undefined, Attempt :: 0 | 1, uuid:uuid(), window_id()}.
+
+%% Flush windows are numbered from 1 in the order they open. 0 means that no
+%% window has opened yet.
+-type window_id() :: non_neg_integer().
+
+%% A caller of `flush_and_wait/2', kept under the window that it waits for. It
+%% gets its reply when that window is closed and no batch of that window, or
+%% of an earlier window, is still to be delivered. `Deadline' is the monotonic
+%% time in milliseconds at which the caller stops waiting.
+-type waiter() :: {From :: gen_server:from(), Deadline :: integer()}.
 
 -type summary_event() :: #{} | #{
     counters := counters(),
@@ -141,19 +154,57 @@ cast_event(Tag, Event, Options) ->
     ServerName = get_local_reg_name(Tag),
     gen_server:cast(ServerName, {add_event, Event, Tag, Options}).
 
-%% @doc Flush buffered events
+%% @doc Request a flush of the buffered events, and do not wait.
 %%
+%% The request is a cast, so this call never blocks the caller. The request
+%% goes through the same admission as an event. When the queued casts reach the
+%% inbox bound, the request is discarded and the next scheduled flush sends the
+%% events, as in the Go and Java SDKs. A discarded request is not counted as a
+%% shed event. A cast from a caller arrives after the events that the same
+%% caller added before, so the flush includes those events.
 %% @end
 -spec flush(Tag :: atom()) -> ok.
 flush(Tag) when is_atom(Tag) ->
-    ServerName = get_local_reg_name(Tag),
-    %% Flushing is asynchronous: the handler replies as soon as the flush has
-    %% been started (its first batches handed to idle workers), or deferred when
-    %% every reporter worker is still busy, in which case it starts as soon as a
-    %% worker is free. It never waits for the HTTP requests to complete. The wait
-    %% is bounded by the inbox capacity divided by the server's ingest rate, so
-    %% no timeout is imposed on the caller.
-    gen_server:call(ServerName, {flush, Tag}, infinity).
+    case admit(Tag) of
+        {ok, undefined} ->
+            cast_flush(Tag);
+        {ok, Ref} ->
+            counters:add(Ref, ?INFLIGHT, 1),
+            cast_flush(Tag);
+        {shed, _Ref} ->
+            ok
+    end.
+
+-spec cast_flush(Tag :: atom()) -> ok.
+cast_flush(Tag) ->
+    gen_server:cast(get_local_reg_name(Tag), {flush, Tag}).
+
+%% @doc Flush the buffered events, and wait until their delivery is complete.
+%%
+%% The delivery is complete when each batch with events that were buffered
+%% before the call is delivered, or dropped after its last attempt. The
+%% function then returns `ok'. If `Timeout' milliseconds pass first, it returns
+%% `{error, timeout}' and the delivery continues.
+%%
+%% The caller's own call timeout limits the wait, so a stalled or crashed
+%% worker cannot keep the caller waiting longer. Only this server keeps the
+%% caller's reply address, so the caller monitors the only process that can
+%% fail to reply. If this server is not running, stops or crashes, the function
+%% returns `ok', because the server then holds no events. A call from this
+%% server's own process exits with `calling_self'. `Timeout' is at most
+%% 4294967295, the largest timeout that `receive' accepts.
+%% @end
+-spec flush_and_wait(Tag :: atom(), Timeout :: 1..4294967295) -> ok | {error, timeout}.
+flush_and_wait(Tag, Timeout) when is_atom(Tag), is_integer(Timeout), Timeout > 0, Timeout =< 16#FFFFFFFF ->
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    try
+        gen_server:call(get_local_reg_name(Tag), {flush_and_wait, Deadline}, Timeout)
+    catch
+        exit:{timeout, {gen_server, call, _}} ->
+            {error, timeout};
+        exit:{Reason, {gen_server, call, _}} when Reason =/= calling_self ->
+            ok
+    end.
 
 %%===================================================================
 %% Supervision
@@ -205,6 +256,8 @@ init([Tag]) ->
         flushing => false,
         flush_remaining => 0,
         deferred_flush => false,
+        window_id => 0,
+        waiters => #{},
         dropped => 0,
         idle_workers => [],
         busy_workers => #{},
@@ -254,13 +307,25 @@ init([Tag]) ->
 -type from() :: {pid(), term()}.
 -spec handle_call(Request :: term(), From :: from(), State :: state()) ->
     {reply, Reply :: term(), NewState :: state()} |
+    {noreply, NewState :: state()} |
     {stop, normal, {error, atom(), term()}, state()}.
 handle_call(_Request, _From, #{offline := true} = State) ->
     {reply, ok, State};
 handle_call(_Request, _From, #{send_events := false} = State) ->
     {reply, ok, State};
-handle_call({flush, _Tag}, _From, State) ->
-    {reply, ok, start_flush(State, explicit)};
+handle_call({flush_and_wait, Deadline}, From, State) ->
+    State1 = start_flush(State, explicit),
+    case Deadline > erlang:monotonic_time(millisecond) of
+        true ->
+            %% The reply is sent from `settle_waiters/1', now if nothing is left
+            %% to deliver, or when the last batch that the caller waits for is
+            %% resolved.
+            {noreply, settle_waiters(add_waiter(target_window(State1), From, Deadline, State1))};
+        false ->
+            %% The caller stopped waiting before the request arrived. The
+            %% caller discards a late reply, so do not add it as a waiter.
+            {noreply, State1}
+    end;
 handle_call(_Request, _From, State) ->
     {reply, ok, State}.
 
@@ -268,8 +333,19 @@ handle_cast({add_event, _Event, _Tag, _Options} = Msg, State) ->
     %% One queued cast has been taken off the mailbox.
     ok = dequeued(State),
     handle_add_event(Msg, State);
+handle_cast({flush, _Tag}, State) ->
+    ok = dequeued(State),
+    handle_flush(State);
 handle_cast(_Request, State) ->
     {noreply, State}.
+
+-spec handle_flush(state()) -> {noreply, state()}.
+handle_flush(#{offline := true} = State) ->
+    {noreply, State};
+handle_flush(#{send_events := false} = State) ->
+    {noreply, State};
+handle_flush(State) ->
+    {noreply, start_flush(State, explicit)}.
 
 -spec handle_add_event(term(), state()) -> {noreply, state()}.
 handle_add_event(_Msg, #{offline := true} = State) ->
@@ -293,19 +369,20 @@ handle_info(housekeeping, #{housekeeping_interval_ms := Interval} = State) ->
         true -> ok = emit_pool_size(State1, up);
         false -> ok
     end,
-    State2 = maybe_start_deferred(maybe_drain(State1)),
+    %% Also forget the callers that stopped waiting.
+    State2 = settle_waiters(expire_waiters(maybe_start_deferred(maybe_drain(State1)))),
     Ref = erlang:send_after(Interval, self(), housekeeping),
     {noreply, State2#{housekeeping_timer_ref := Ref}};
 handle_info({worker_retrying, Pid}, #{busy_workers := Busy} = State) ->
     case Busy of
-        #{Pid := {Batch, Summary, _Attempt, PayloadId}} ->
-            {noreply, State#{busy_workers := Busy#{Pid := {Batch, Summary, 1, PayloadId}}}};
+        #{Pid := {Batch, Summary, _Attempt, PayloadId, WindowId}} ->
+            {noreply, State#{busy_workers := Busy#{Pid := {Batch, Summary, 1, PayloadId, WindowId}}}};
         _ ->
             {noreply, State}
     end;
 handle_info({worker_done, Pid}, #{busy_workers := Busy, idle_workers := Idle} = State) ->
     State1 = State#{busy_workers := maps:remove(Pid, Busy), idle_workers := [Pid|Idle]},
-    {noreply, maybe_start_deferred(maybe_drain(State1))};
+    {noreply, settle_waiters(maybe_start_deferred(maybe_drain(State1)))};
 handle_info({'DOWN', Ref, process, Pid, Reason}, #{busy_workers := Busy} = State) ->
     State1 = requeue_lost_batch(maps:find(Pid, Busy), Reason, State),
     State2 = remove_worker(State1, Ref, Pid),
@@ -314,7 +391,8 @@ handle_info({'DOWN', Ref, process, Pid, Reason}, #{busy_workers := Busy} = State
         true -> ok = emit_pool_size(State3, down);
         false -> ok
     end,
-    {noreply, maybe_start_deferred(maybe_drain(State3))};
+    %% A batch dropped with its worker resolves the batch, as `worker_done' does.
+    {noreply, settle_waiters(maybe_start_deferred(maybe_drain(State3)))};
 handle_info(_Info, State) ->
     {noreply, State}.
 
@@ -349,12 +427,14 @@ code_change(_OldVsn, State, _Extra) ->
 %% @doc Keep crash reports small: in-flight batches can hold a full buffer each.
 %% @private
 format_status(#{state := State} = Status) when is_map(State) ->
-    Busy = maps:map(fun(_Pid, {Batch, _Summary, Attempt, _PayloadId}) ->
+    Busy = maps:map(fun(_Pid, {Batch, _Summary, Attempt, _PayloadId, _WindowId}) ->
                         #{batch_size => length(Batch), attempt => Attempt}
                     end, maps:get(busy_workers, State, #{})),
+    Waiters = maps:get(waiters, State, #{}),
     Status#{state => State#{
         busy_workers => Busy,
-        retry_batches => #{count => length(maps:get(retry_batches, State, []))}
+        retry_batches => #{count => length(maps:get(retry_batches, State, []))},
+        waiters => #{count => lists:sum([length(Callers) || Callers <- maps:values(Waiters)])}
     }};
 format_status(Status) ->
     Status.
@@ -717,7 +797,7 @@ maybe_start_deferred(State) ->
     State.
 
 -spec open_window(state(), timer | explicit | deferred) -> state().
-open_window(#{summary_event := SummaryEvent, pending_summaries := Pending, event_count := Count} = State0, Trigger) ->
+open_window(#{summary_event := SummaryEvent, pending_summaries := Pending, event_count := Count, window_id := WindowId} = State0, Trigger) ->
     %% Re-arm the flush timer as soon as the window starts so a slow dispatcher
     %% cannot delay subsequent flushes.
     State = case Trigger of
@@ -735,7 +815,8 @@ open_window(#{summary_event := SummaryEvent, pending_summaries := Pending, event
         summary_event := #{},
         pending_summaries := NewPending,
         flushing := true,
-        flush_remaining := Count
+        flush_remaining := Count,
+        window_id := WindowId + 1
     }).
 
 %% @doc Report what was discarded since the previous report: the events dropped
@@ -784,12 +865,12 @@ maybe_drain(State) -> State.
 -spec drain(state()) -> state().
 drain(#{flush_remaining := 0, pending_summaries := [], retry_batches := []} = State) ->
     complete_flush(State);
-drain(#{idle_workers := [Worker|Idle], retry_batches := [{Batch, Summary, PayloadId}|Rest]} = State) ->
+drain(#{idle_workers := [Worker|Idle], retry_batches := [{Batch, Summary, PayloadId, WindowId}|Rest]} = State) ->
     %% A batch whose worker exited mid-send gets exactly one more attempt, with
     %% the same payload id.
-    State1 = dispatch(Worker, Batch, Summary, 1, PayloadId, State#{idle_workers := Idle, retry_batches := Rest}),
+    State1 = dispatch(Worker, Batch, Summary, 1, PayloadId, WindowId, State#{idle_workers := Idle, retry_batches := Rest}),
     drain(State1);
-drain(#{idle_workers := [Worker|Idle], flush_remaining := Remaining} = State) when Remaining > 0 ->
+drain(#{idle_workers := [Worker|Idle], flush_remaining := Remaining, window_id := WindowId} = State) when Remaining > 0 ->
     case pop_batch(State) of
         {[], State1} ->
             %% Nothing left to pop even though the window is not closed. Close
@@ -797,11 +878,11 @@ drain(#{idle_workers := [Worker|Idle], flush_remaining := Remaining} = State) wh
             drain(State1#{flush_remaining := 0});
         {Batch, State1} ->
             {Summary, NewPending} = take_summary(maps:get(pending_summaries, State1)),
-            State2 = dispatch(Worker, Batch, Summary, 0, uuid:get_v4(), State1#{idle_workers := Idle, pending_summaries := NewPending}),
+            State2 = dispatch(Worker, Batch, Summary, 0, uuid:get_v4(), WindowId, State1#{idle_workers := Idle, pending_summaries := NewPending}),
             drain(State2)
     end;
-drain(#{idle_workers := [Worker|Idle], flush_remaining := 0, pending_summaries := [Summary|Rest]} = State) ->
-    State1 = dispatch(Worker, [], Summary, 0, uuid:get_v4(), State#{idle_workers := Idle, pending_summaries := Rest}),
+drain(#{idle_workers := [Worker|Idle], flush_remaining := 0, pending_summaries := [Summary|Rest], window_id := WindowId} = State) ->
+    State1 = dispatch(Worker, [], Summary, 0, uuid:get_v4(), WindowId, State#{idle_workers := Idle, pending_summaries := Rest}),
     drain(State1);
 drain(State) ->
     %% No idle worker: the rest of the window waits for `worker_done' or a DOWN
@@ -817,19 +898,19 @@ pop_batch(#{buffer := Buffer, batch_size := BatchSize, event_count := Count, flu
     Batch = ldclient_event_buffer:pop_batch(Buffer, Take),
     {Batch, State#{event_count := Count - length(Batch), flush_remaining := max(0, Remaining - length(Batch))}}.
 
--spec dispatch(pid(), [ldclient_event:event()], summary_event() | undefined, 0 | 1, uuid:uuid(), state()) -> state().
-dispatch(Worker, Batch, Summary, Attempt, PayloadId, #{busy_workers := Busy} = State) ->
+-spec dispatch(pid(), [ldclient_event:event()], summary_event() | undefined, 0 | 1, uuid:uuid(), window_id(), state()) -> state().
+dispatch(Worker, Batch, Summary, Attempt, PayloadId, WindowId, #{busy_workers := Busy} = State) ->
     ok = ldclient_event_process_server:send_batch(Worker, self(), Batch, Summary, PayloadId, Attempt),
     %% Keep the batch until the worker reports back so it is not lost if the
     %% worker exits (crash, or a cast that raced with the worker's exit).
-    State#{busy_workers := Busy#{Worker => {Batch, Summary, Attempt, PayloadId}}}.
+    State#{busy_workers := Busy#{Worker => {Batch, Summary, Attempt, PayloadId, WindowId}}}.
 
 -spec requeue_lost_batch({ok, in_flight()} | error, term(), state()) -> state().
-requeue_lost_batch({ok, {Batch, Summary, 0, PayloadId}}, Reason, #{retry_batches := Retry, tag := Tag} = State) ->
+requeue_lost_batch({ok, {Batch, Summary, 0, PayloadId, WindowId}}, Reason, #{retry_batches := Retry, tag := Tag} = State) ->
     ?LOG_WARNING("Event worker for ~p exited (~p) while sending a batch of ~b events; re-dispatching it once",
         [Tag, Reason, length(Batch)], #{domain => [ldclient]}),
-    State#{retry_batches := Retry ++ [{Batch, Summary, PayloadId}]};
-requeue_lost_batch({ok, {Batch, _Summary, _Attempt, _PayloadId}}, Reason, #{tag := Tag} = State) ->
+    State#{retry_batches := Retry ++ [{Batch, Summary, PayloadId, WindowId}]};
+requeue_lost_batch({ok, {Batch, _Summary, _Attempt, _PayloadId, _WindowId}}, Reason, #{tag := Tag} = State) ->
     telemetry:execute([ldclient, events, send_error], #{count => 1}, #{tag => Tag, type => worker_exit}),
     ?LOG_ERROR("Event worker for ~p exited (~p) during the last attempt to send a batch of ~b events; dropping it",
         [Tag, Reason, length(Batch)], #{domain => [ldclient]}),
@@ -852,6 +933,79 @@ complete_flush(State) ->
         flushing := false,
         flush_remaining := 0
     }.
+
+%%===================================================================
+%% Waiting for delivery
+%%===================================================================
+
+%% @doc The window that a new waiter waits for. Events and evaluations that no
+%% window holds yet go out in the next window that opens. Otherwise each event
+%% that was buffered before the call is in the latest window or in an earlier
+%% one.
+%% @end
+-spec target_window(state()) -> window_id().
+target_window(#{window_id := WindowId} = State) ->
+    case has_unassigned_work(State) of
+        true -> WindowId + 1;
+        false -> WindowId
+    end.
+
+%% The events after the first `flush_remaining' events arrived after the open
+%% window started, if a window is open. `summary_event' holds only the
+%% evaluations that no window holds yet.
+-spec has_unassigned_work(state()) -> boolean().
+has_unassigned_work(#{event_count := Count, flush_remaining := Remaining, summary_event := SummaryEvent}) ->
+    Count > Remaining orelse map_size(SummaryEvent) > 0.
+
+-spec add_waiter(window_id(), gen_server:from(), integer(), state()) -> state().
+add_waiter(WindowId, From, Deadline, #{waiters := Waiters} = State) ->
+    Waiter = {From, Deadline},
+    State#{waiters := maps:update_with(WindowId, fun(Callers) -> [Waiter|Callers] end, [Waiter], Waiters)}.
+
+%% @doc Reply `ok' to each waiter whose window is complete. The waiters are
+%% kept by window, so the work is in proportion to the windows that have
+%% waiters and to the replies.
+%% @end
+-spec settle_waiters(state()) -> state().
+settle_waiters(#{waiters := Waiters} = State) when map_size(Waiters) =:= 0 ->
+    State;
+settle_waiters(#{waiters := Waiters} = State) ->
+    Complete = complete_through(State),
+    Done = [WindowId || WindowId <- maps:keys(Waiters), WindowId =< Complete],
+    Callers = [From || WindowId <- Done, {From, _Deadline} <- maps:get(WindowId, Waiters)],
+    lists:foreach(fun(From) -> gen_server:reply(From, ok) end, Callers),
+    State#{waiters := maps:without(Done, Waiters)}.
+
+%% @doc The latest window that is complete together with all earlier windows. A
+%% window is complete when it is closed and none of its batches is in flight
+%% or waiting to be sent again.
+%% @end
+-spec complete_through(state()) -> window_id().
+complete_through(#{window_id := WindowId, flushing := Flushing, busy_workers := Busy, retry_batches := Retry}) ->
+    Closed = case Flushing of
+        true -> WindowId - 1;
+        false -> WindowId
+    end,
+    case [W || {_, _, _, _, W} <- maps:values(Busy)] ++ [W || {_, _, _, W} <- Retry] of
+        [] -> Closed;
+        Unresolved -> min(Closed, lists:min(Unresolved) - 1)
+    end.
+
+%% @doc Forget the waiters whose callers stopped waiting. The caller discards
+%% a reply that arrives after its timeout, so this only releases memory.
+%% @end
+-spec expire_waiters(state()) -> state().
+expire_waiters(#{waiters := Waiters} = State) when map_size(Waiters) =:= 0 ->
+    State;
+expire_waiters(#{waiters := Waiters} = State) ->
+    Now = erlang:monotonic_time(millisecond),
+    Live = maps:filtermap(fun(_WindowId, Callers) ->
+                              case [Waiter || {_From, Deadline} = Waiter <- Callers, Deadline > Now] of
+                                  [] -> false;
+                                  Kept -> {true, Kept}
+                              end
+                          end, Waiters),
+    State#{waiters := Live}.
 
 %% @doc Every live worker, including one that is still attempting a retry.
 %% @end

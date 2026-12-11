@@ -26,7 +26,9 @@
     fail_and_retry/1,
     payload_id_differs/1,
     add_flag_eval_events_flush_in_experiment_fallthrough/1,
-    add_flag_eval_events_flush_in_experiment_rule_match/1
+    add_flag_eval_events_flush_in_experiment_rule_match/1,
+    flush_sends_the_events_of_the_default_instance/1,
+    flush_sends_the_events_of_a_named_instance/1
 ]).
 
 %%====================================================================
@@ -49,7 +51,9 @@ all() ->
         fail_and_retry,
         payload_id_differs,
         add_flag_eval_events_flush_in_experiment_fallthrough,
-        add_flag_eval_events_flush_in_experiment_rule_match
+        add_flag_eval_events_flush_in_experiment_rule_match,
+        flush_sends_the_events_of_the_default_instance,
+        flush_sends_the_events_of_a_named_instance
     ].
 
 init_per_suite(Config) ->
@@ -260,7 +264,7 @@ send_await_events(Events, Options, Tag) ->
     IncludeReasons = maps:get(include_reasons, Options, false),
     Flush = maps:get(flush, Options, false),
     [ok = ldclient_event_server:add_event(Tag, E, #{include_reasons => IncludeReasons}) || E <- Events],
-    ok = if Flush -> ldclient_event_server:flush(Tag); true -> ok end,
+    ok = if Flush -> ldclient:flush(async, Tag); true -> ok end,
     receive_events().
 
 await_events() ->
@@ -1064,3 +1068,46 @@ add_flag_eval_events_flush_in_experiment_rule_match(_) ->
             <<"creationDate">> := _
         }
     ] = ActualEvents.
+
+%% The flush waits for the delivery, so the payload is in the mailbox when the
+%% call returns. Only a periodic flush between the two calls could send it
+%% instead.
+flush_sends_the_events_of_the_default_instance(_) ->
+    true = register(ldclient_test_events, self()),
+    ok = ldclient:identify(#{key => <<"flush-default">>}),
+    %% Flush the default instance, and wait for the delivery.
+    ok = ldclient:flush(5000),
+    %% The payload was sent before the call returned.
+    receive
+        {EventsBin, _PayloadId} when is_binary(EventsBin) ->
+            [
+                #{
+                    <<"kind">> := <<"identify">>,
+                    <<"context">> := #{<<"key">> := <<"flush-default">>, <<"kind">> := <<"user">>}
+                }
+            ] = jsx:decode(EventsBin, [return_maps])
+    after 0 ->
+        ct:fail("The events were not sent before the call returned")
+    end.
+
+flush_sends_the_events_of_a_named_instance(_) ->
+    Tag = flush_named,
+    ok = ldclient:start_instance("", Tag, #{
+        stream => false,
+        events_dispatcher => ldclient_event_dispatch_test,
+        polling_update_requestor => ldclient_update_requestor_test
+    }),
+    try
+        register_event_forwarding_process(),
+        ok = ldclient:identify(#{key => <<"flush-named">>}, Tag),
+        ok = ldclient:flush(async, Tag),
+        {ActualEvents, _} = receive_events(),
+        [
+            #{
+                <<"kind">> := <<"identify">>,
+                <<"context">> := #{<<"key">> := <<"flush-named">>, <<"kind">> := <<"user">>}
+            }
+        ] = ActualEvents
+    after
+        ldclient:stop_instance(Tag)
+    end.
