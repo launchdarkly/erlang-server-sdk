@@ -27,9 +27,8 @@
     inherited_socket_options_are_kept/1,
     stalled_connections_are_released_after_the_request_timeout/1,
     stalled_tls_connections_are_released_after_the_request_timeout/1,
-    events_are_compressed_by_default/1,
-    events_are_not_compressed_when_compression_is_off/1,
-    each_send_of_a_payload_has_the_same_compressed_body/1,
+    send_puts_the_given_body_and_headers_on_the_request/1,
+    send_does_not_compress_the_body/1,
     retry_sends_the_same_compressed_body/1,
     retry_sends_the_same_uncompressed_body/1
 ]).
@@ -52,9 +51,8 @@ all() ->
         inherited_socket_options_are_kept,
         stalled_connections_are_released_after_the_request_timeout,
         stalled_tls_connections_are_released_after_the_request_timeout,
-        events_are_compressed_by_default,
-        events_are_not_compressed_when_compression_is_off,
-        each_send_of_a_payload_has_the_same_compressed_body,
+        send_puts_the_given_body_and_headers_on_the_request,
+        send_does_not_compress_the_body,
         retry_sends_the_same_compressed_body,
         retry_sends_the_same_uncompressed_body
     ].
@@ -89,18 +87,10 @@ init_per_testcase(_, Config) ->
     ok = ldclient_config:register(tls, TlsSettings),
     SlowSettings = ldclient_config:parse_options("sdk-key", #{events_request_timeout => 200}),
     ok = ldclient_config:register(slow_endpoint, SlowSettings),
-    UncompressedSettings = ldclient_config:parse_options("sdk-key", #{compress_events => false}),
-    ok = ldclient_config:register(uncompressed, UncompressedSettings),
-    %% The stalled connection tests need a large body on the wire. Their body
-    %% compresses to a few kilobytes, so these tags do not compress it.
-    NoReadSettings = ldclient_config:parse_options("sdk-key", #{
-        events_request_timeout => 500,
-        compress_events => false
-    }),
+    NoReadSettings = ldclient_config:parse_options("sdk-key", #{events_request_timeout => 500}),
     ok = ldclient_config:register(noread, NoReadSettings),
     NoReadTlsSettings = ldclient_config:parse_options("sdk-key", #{
         events_request_timeout => 500,
-        compress_events => false,
         http_options => #{tls_options => [{verify, verify_none}]}
     }),
     ok = ldclient_config:register(noread_tls, NoReadTlsSettings),
@@ -164,7 +154,7 @@ request_timeout_is_a_temporary_failure(_) ->
         [200, #{}, <<>>]
     end),
     T0 = erlang:monotonic_time(millisecond),
-    {error, temporary, _Reason} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
+    {error, temporary, _Reason} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
     Elapsed = erlang:monotonic_time(millisecond) - T0,
     true = Elapsed < 1200.
 
@@ -172,7 +162,7 @@ authorization_header_set_on_request(_) ->
     PayloadId = uuid:get_v4(),
     State = ldclient_event_dispatch_httpc:init(default, "sdk-key"),
     bookish_spork:stub_request([200, #{}, <<>>]),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, PayloadId, ?MOCK_URI),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, [], PayloadId, ?MOCK_URI),
     {ok, Request} = bookish_spork:capture_request(),
     "sdk-key" = bookish_spork_request:header(Request, "authorization").
 
@@ -180,7 +170,7 @@ custom_headers_appended(_) ->
     PayloadId = uuid:get_v4(),
     State = ldclient_event_dispatch_httpc:init(custom, "sdk-key"),
     bookish_spork:stub_request([200, #{}, <<>>]),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, PayloadId, ?MOCK_URI),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, [], PayloadId, ?MOCK_URI),
     {ok, Request} = bookish_spork:capture_request(),
     %% Includes non-custom headers.
     "sdk-key" = bookish_spork_request:header(Request, "authorization"),
@@ -192,7 +182,7 @@ tls_request(_) ->
     PayloadId = uuid:get_v4(),
     State = ldclient_event_dispatch_httpc:init(tls, "sdk-key"),
     bookish_spork:stub_request([200, #{}, <<>>]),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, PayloadId, ?MOCK_URI),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, <<"">>, [], PayloadId, ?MOCK_URI),
     {ok, _} = bookish_spork:capture_request().
 
 handle_date_in_headers(_) ->
@@ -202,7 +192,7 @@ handle_date_in_headers(_) ->
     State = ldclient_event_dispatch_httpc:init(tls, "sdk-key"),
     meck:new(httpc, [unstick]),
     meck:expect(httpc, request, fun(_, _, _, _, _) -> {ok, {{0, 200, ""}, [{"date", "Mon, 07 Nov 2022 18:43:12 GMT"}], ""}} end),
-    {ok, 1667846592000} = ldclient_event_dispatch_httpc:send(State, <<"">>, PayloadId, "mock-doesn't-care").
+    {ok, 1667846592000} = ldclient_event_dispatch_httpc:send(State, <<"">>, [], PayloadId, "mock-doesn't-care").
 
 handles_correct_rfc1123_dates(_) ->
     1667846592000 = ldclient_event_dispatch_httpc:get_server_time([{"date", "Mon, 07 Nov 2022 18:43:12 GMT"}]).
@@ -235,7 +225,7 @@ requests_from_several_workers_run_in_parallel(_) ->
     Self = self(),
     T0 = erlang:monotonic_time(millisecond),
     Senders = [spawn_link(fun() ->
-        Self ! {done, self(), ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), Uri)}
+        Self ! {done, self(), ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), Uri)}
     end) || _ <- lists:seq(1, 4)],
     lists:foreach(fun(Pid) ->
         receive {done, Pid, {ok, _}} -> ok after 5000 -> ct:fail("send did not complete") end
@@ -296,10 +286,10 @@ bump_max(Ref, Current) ->
 error_responses_carry_the_status_code(_) ->
     State = ldclient_event_dispatch_httpc:init(default, "sdk-key"),
     bookish_spork:stub_request([503, #{}, <<>>]),
-    {error, temporary, _, 503} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
+    {error, temporary, _, 503} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
     bookish_spork:stub_request([401, #{}, <<>>]),
-    {error, permanent, _, 401} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
-    {error, temporary, _} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), "http://127.0.0.1:1/bulk").
+    {error, permanent, _, 401} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
+    {error, temporary, _} = ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), "http://127.0.0.1:1/bulk").
 
 %% An application that has stopped inets' default httpc profile gets an event
 %% pipeline that inherits no network options, not one that cannot start.
@@ -350,7 +340,7 @@ stalled_connection_is_released(Transport, Tag) ->
     Body = binary:copy(<<"a">>, 8 * 1024 * 1024),
     try
         T0 = erlang:monotonic_time(millisecond),
-        {error, temporary, _} = ldclient_event_dispatch_httpc:send(State, Body, uuid:get_v4(), Uri),
+        {error, temporary, _} = ldclient_event_dispatch_httpc:send(State, Body, [], uuid:get_v4(), Uri),
         Elapsed = erlang:monotonic_time(millisecond) - T0,
         ct:pal("~p request against a non-reading endpoint timed out after ~b ms", [Transport, Elapsed]),
         true = Elapsed < 2500,
@@ -428,41 +418,35 @@ non_reading_accept_loop(tls, Listen) ->
             ok
     end.
 
-%% With the default configuration, the body is the gzip of the JSON, and the
-%% request says so in its Content-Encoding header.
-events_are_compressed_by_default(_) ->
+%% The event pipeline encodes the body and gives the headers that describe it.
+%% The dispatcher puts both on the request without changes.
+send_puts_the_given_body_and_headers_on_the_request(_) ->
+    State = ldclient_event_dispatch_httpc:init(custom, "sdk-key"),
+    Body = zlib:gzip(?EVENTS_JSON),
+    PayloadId = uuid:get_v4(),
+    bookish_spork:stub_request([202, #{}, <<>>]),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, Body, [{"Content-Encoding", "gzip"}], PayloadId, ?MOCK_URI ++ "/bulk"),
+    {ok, Request} = bookish_spork:capture_request(),
+    Body = bookish_spork_request:body(Request),
+    "gzip" = bookish_spork_request:header(Request, "content-encoding"),
+    "application/json" = bookish_spork_request:header(Request, "content-type"),
+    %% The headers of the dispatcher are still there.
+    PayloadIdString = uuid:uuid_to_string(PayloadId),
+    PayloadIdString = bookish_spork_request:header(Request, "x-launchdarkly-payload-id"),
+    "sdk-key" = bookish_spork_request:header(Request, "authorization"),
+    "String" = bookish_spork_request:header(Request, "basic-string-header").
+
+%% The `compress_events' option is true by default, but the dispatcher does not
+%% read it. It sends a plain body as plain JSON.
+send_does_not_compress_the_body(_) ->
     true = ldclient_config:get_value(default, compress_events),
     State = ldclient_event_dispatch_httpc:init(default, "sdk-key"),
     bookish_spork:stub_request([202, #{}, <<>>]),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, ?EVENTS_JSON, uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
-    {ok, Request} = bookish_spork:capture_request(),
-    "gzip" = bookish_spork_request:header(Request, "content-encoding"),
-    "application/json" = bookish_spork_request:header(Request, "content-type"),
-    Body = bookish_spork_request:body(Request),
-    <<16#1f, 16#8b, _/binary>> = Body,
-    ?EVENTS_JSON = zlib:gunzip(Body).
-
-events_are_not_compressed_when_compression_is_off(_) ->
-    State = ldclient_event_dispatch_httpc:init(uncompressed, "sdk-key"),
-    bookish_spork:stub_request([202, #{}, <<>>]),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, ?EVENTS_JSON, uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, ?EVENTS_JSON, [], uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
     {ok, Request} = bookish_spork:capture_request(),
     nil = bookish_spork_request:header(Request, "content-encoding"),
     "application/json" = bookish_spork_request:header(Request, "content-type"),
     ?EVENTS_JSON = bookish_spork_request:body(Request).
-
-%% A retry calls send again with the same JSON. Each call must produce the
-%% same bytes, so that the retry is a copy of the first attempt.
-each_send_of_a_payload_has_the_same_compressed_body(_) ->
-    State = ldclient_event_dispatch_httpc:init(default, "sdk-key"),
-    PayloadId = uuid:get_v4(),
-    bookish_spork:stub_request([202, #{}, <<>>], 2),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, ?EVENTS_JSON, PayloadId, ?MOCK_URI ++ "/bulk"),
-    {ok, _} = ldclient_event_dispatch_httpc:send(State, ?EVENTS_JSON, PayloadId, ?MOCK_URI ++ "/bulk"),
-    {ok, First} = bookish_spork:capture_request(),
-    {ok, Second} = bookish_spork:capture_request(),
-    ok = assert_same_request(First, Second),
-    "gzip" = bookish_spork_request:header(First, "content-encoding").
 
 %% Through the whole event pipeline: a batch that gets a temporary failure is
 %% sent once more, with the same compressed body.

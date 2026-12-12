@@ -11,13 +11,12 @@
 -behaviour(ldclient_event_dispatch).
 
 %% Behavior callbacks
--export([init/2, send/4, stop/1]).
+-export([init/2, send/5, stop/1]).
 
 -type state() :: #{
     headers => list(),
     http_options => list(),
-    profile => atom(),
-    compress => boolean()
+    profile => atom()
 }.
 
 %% Options of the default httpc profile that describe how to reach the network
@@ -41,17 +40,14 @@ init(Tag, _SdkKey) ->
     RequestTimeout = ldclient_config:get_value(Tag, events_request_timeout),
     HttpOptions = [{timeout, RequestTimeout} | ldclient_http_options:httpc_parse_http_options(Options)],
     DefaultHeaders = ldclient_headers:get_default_headers(Tag, string_pairs),
-    Compress = ldclient_config:get_value(Tag, compress_events),
-    Headers = ldclient_http_options:httpc_append_custom_headers(
-        content_encoding_headers(Compress) ++ [
-            {"X-LaunchDarkly-Event-Schema", ldclient_config:get_event_schema()}
-            | DefaultHeaders
-        ], Options),
+    Headers = ldclient_http_options:httpc_append_custom_headers([
+        {"X-LaunchDarkly-Event-Schema", ldclient_config:get_event_schema()}
+        | DefaultHeaders
+    ], Options),
     #{
         headers => Headers,
         http_options => HttpOptions,
-        profile => ensure_profile(Tag),
-        compress => Compress
+        profile => ensure_profile(Tag)
     }.
 
 %% @doc Stop the instance's httpc profile.
@@ -63,35 +59,25 @@ stop(Tag) ->
 
 %% @doc Send events to LaunchDarkly event server
 %%
-%% When `compress_events' is true, the body is the JSON compressed with gzip,
-%% and the request has the `Content-Encoding: gzip' header.
+%% The request has the body and the payload headers that the event pipeline
+%% gives, without changes.
 %% @end
--spec send(State :: state(), JsonEvents :: binary(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-spec send(State :: state(), Body :: binary(), PayloadHeaders :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
     ldclient_event_dispatch:send_result().
-send(State, JsonEvents, PayloadId, Uri) ->
-    #{headers := BaseHeaders, http_options := HttpOptions, compress := Compress} = State,
+send(State, Body, PayloadHeaders, PayloadId, Uri) ->
+    #{headers := BaseHeaders, http_options := HttpOptions} = State,
     Headers = [
         {"X-LaunchDarkly-Payload-ID", uuid:uuid_to_string(PayloadId)} |
-        BaseHeaders
+        PayloadHeaders ++ BaseHeaders
     ],
     Profile = maps:get(profile, State, default),
-    Body = body(Compress, JsonEvents),
     Request = httpc:request(post, {Uri, Headers, "application/json", Body}, HttpOptions, [], Profile),
     process_request(Request).
 
 %%===================================================================
 %% Internal functions
 %%===================================================================
-
--spec content_encoding_headers(Compress :: boolean()) -> [{string(), string()}].
-content_encoding_headers(true) -> [{"Content-Encoding", "gzip"}];
-content_encoding_headers(false) -> [].
-
-%% The worker calls `send/4' again with the same JSON for a retry. The gzip
-%% output of the same input is the same, so the retry sends the same body.
--spec body(Compress :: boolean(), JsonEvents :: binary()) -> binary().
-body(true, JsonEvents) -> zlib:gzip(JsonEvents);
-body(false, JsonEvents) -> JsonEvents.
 
 -spec profile_name(Tag :: atom()) -> atom().
 profile_name(Tag) ->

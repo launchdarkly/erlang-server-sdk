@@ -10,7 +10,7 @@
 
 -behaviour(ldclient_event_dispatch).
 
--export([init/2, send/4]).
+-export([init/2, send/5]).
 
 -define(DELAY_MS, 200).
 
@@ -18,9 +18,11 @@
 init(_Tag, SdkKey) ->
     #{sdk_key => SdkKey}.
 
--spec send(State :: any(), OutputEvents :: list(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-spec send(State :: any(), Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
     {error, temporary, string()}.
-send(_State, OutputEvents, PayloadId, _Uri) ->
+send(_State, Body, Headers, PayloadId, _Uri) ->
+    OutputEvents = ldclient_event_dispatch_test:decode_body(Body, Headers),
     timer:sleep(?DELAY_MS),
     ldclient_test_events ! {OutputEvents, PayloadId},
     {error, temporary, "Testing a slow, temporarily failing endpoint."}.
