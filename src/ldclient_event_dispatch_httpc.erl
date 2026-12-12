@@ -11,7 +11,7 @@
 -behaviour(ldclient_event_dispatch).
 
 %% Behavior callbacks
--export([init/2, send/4, stop/1]).
+-export([init/2, send/5, stop/1]).
 
 -type state() :: #{
     headers => list(),
@@ -59,17 +59,20 @@ stop(Tag) ->
 
 %% @doc Send events to LaunchDarkly event server
 %%
+%% The request has the body and the payload headers that the event pipeline
+%% gives, without changes.
 %% @end
--spec send(State :: state(), JsonEvents :: binary(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-spec send(State :: state(), Body :: binary(), PayloadHeaders :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
     ldclient_event_dispatch:send_result().
-send(State, JsonEvents, PayloadId, Uri) ->
+send(State, Body, PayloadHeaders, PayloadId, Uri) ->
     #{headers := BaseHeaders, http_options := HttpOptions} = State,
     Headers = [
         {"X-LaunchDarkly-Payload-ID", uuid:uuid_to_string(PayloadId)} |
-        BaseHeaders
+        PayloadHeaders ++ BaseHeaders
     ],
     Profile = maps:get(profile, State, default),
-    Request = httpc:request(post, {Uri, Headers, "application/json", JsonEvents}, HttpOptions, [], Profile),
+    Request = httpc:request(post, {Uri, Headers, "application/json", Body}, HttpOptions, [], Profile),
     process_request(Request).
 
 %%===================================================================

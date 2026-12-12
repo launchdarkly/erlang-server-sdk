@@ -43,6 +43,11 @@
     use_ldd => boolean(),
     cache_ttl => integer(),
     send_events => boolean(),
+    compress_events => boolean(),
+    %% When true, the SDK compresses analytics event payloads with gzip.
+    %% Defaults to true. Relay Proxy versions before 8.9 cannot accept
+    %% compressed events. If you send events through the Relay Proxy, set
+    %% this option to false.
     file_datasource => boolean(),
     file_paths => [string() | binary()],
     file_auto_update => boolean(),

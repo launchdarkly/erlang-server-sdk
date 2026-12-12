@@ -2,15 +2,13 @@
 %% @doc `ldclient_event_dispatch' module
 %% @private
 %% This is a behavior that event dispatchers must implement. It is used to send
-%% event batches to LaunchDarkly.
+%% event batches to LaunchDarkly. The event pipeline encodes each batch. The
+%% dispatcher only delivers it.
 %% @end
 %%-------------------------------------------------------------------
 
 -module(ldclient_event_dispatch).
 
-%% `send' must dispatch the batch of events. It takes the list of events, the
-%% destination URI and SDK key. It must return success or temporary or
-%% permanent failure.
 %% The result of one delivery attempt: the server time from the response on
 %% success, or the failure class and a description. An HTTP error response is
 %% reported with its status code, which the pipeline carries in its telemetry
@@ -20,9 +18,21 @@
     | {error, temporary | permanent, Reason :: string()}
     | {error, temporary | permanent, Reason :: string(), StatusCode :: pos_integer()}.
 
--export_type([send_result/0]).
+%% Headers that describe the body of a payload, for example
+%% `{"Content-Encoding", "gzip"}' when the body is compressed. The list is
+%% empty when the body is plain JSON.
+-type payload_headers() :: [{Name :: string(), Value :: string()}].
 
--callback send(State:: any(), OutputEvents :: binary(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-export_type([send_result/0, payload_headers/0]).
+
+%% `send' must deliver one batch of events to `Uri' and return success or a
+%% temporary or permanent failure. `Body' is the batch as a JSON array, in the
+%% encoding that `Headers' give. The event pipeline chooses the encoding from
+%% the `compress_events' option. The dispatcher must send `Body' and `Headers'
+%% without changes. `PayloadId' identifies the batch. A retry of the batch has
+%% the same `Body', `Headers' and `PayloadId'.
+-callback send(State :: any(), Body :: binary(), Headers :: payload_headers(), PayloadId :: uuid:uuid(),
+               Uri :: string()) ->
     send_result().
 
 %% `init' should return an initial value for the `State' argument to `send'

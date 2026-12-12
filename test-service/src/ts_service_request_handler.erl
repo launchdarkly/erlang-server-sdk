@@ -84,6 +84,8 @@ get_service_detail(Req, State) ->
       <<"instance-id">>,
       <<"service-endpoints">>,
       <<"polling-gzip">>,
+      <<"event-gzip">>,
+      <<"optional-event-gzip">>,
       <<"persistent-data-store-redis">>
     ],
     <<"clientVersion">> => ldclient_config:get_version()
