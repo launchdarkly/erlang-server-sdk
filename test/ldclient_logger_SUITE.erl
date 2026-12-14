@@ -14,7 +14,8 @@
     info_logs_are_filtered_at_the_default_level/1,
     application_level_enables_info_logs/1,
     application_level_filters_warnings/1,
-    invalid_context_for_an_event_logs_a_warning/1
+    invalid_context_for_an_event_logs_a_warning/1,
+    invalid_context_for_an_evaluation_logs_a_warning/1
 ]).
 
 %% logger handler callback
@@ -22,7 +23,8 @@
 
 -define(HANDLER_ID, ldclient_logger_test_handler).
 -define(UNKNOWN_FLAG_WARNING, "Unknown feature flag ~p; returning default value").
--define(INVALID_CONTEXT_WARNING, "~p called with an invalid context; the SDK does not send an event").
+-define(INVALID_CONTEXT_WARNING, "~p called with an invalid context (~s); the SDK does not send an event").
+-define(INVALID_CONTEXT_EVALUATION_WARNING, "Flag ~p evaluated with an invalid context (~s); returning default value").
 
 %%====================================================================
 %% ct functions
@@ -33,7 +35,8 @@ all() ->
         info_logs_are_filtered_at_the_default_level,
         application_level_enables_info_logs,
         application_level_filters_warnings,
-        invalid_context_for_an_event_logs_a_warning
+        invalid_context_for_an_event_logs_a_warning,
+        invalid_context_for_an_evaluation_logs_a_warning
     ].
 
 init_per_suite(Config) ->
@@ -82,6 +85,7 @@ application_level_filters_warnings(_) ->
     false = ldclient:variation(<<"missing-flag">>, Context, false),
     0 = count_unknown_flag_warnings(collect_sdk_events()).
 
+%% The warning says why the context is not valid.
 invalid_context_for_an_event_logs_a_warning(_) ->
     start_instance(),
     %% A map without a kind is not a valid context.
@@ -89,8 +93,24 @@ invalid_context_for_an_event_logs_a_warning(_) ->
     ok = ldclient:identify(MapWithoutKind),
     ok = ldclient:track(<<"event-key">>, MapWithoutKind, #{}),
     ok = ldclient:track_metric(<<"event-key">>, MapWithoutKind, #{}, 1),
-    [identify, track, track_metric] =
-        [Function || {warning, ldclient, {?INVALID_CONTEXT_WARNING, [Function]}} <- collect_sdk_events()].
+    ok = ldclient:identify(#{kind => <<"user">>, key => <<>>}),
+    [
+        {identify, <<"the context has no kind">>},
+        {track, <<"the context has no kind">>},
+        {track_metric, <<"the context has no kind">>},
+        {identify, <<"the context key is empty">>}
+    ] = [{Function, Description} ||
+        {warning, ldclient, {?INVALID_CONTEXT_WARNING, [Function, Description]}} <- collect_sdk_events()].
+
+invalid_context_for_an_evaluation_logs_a_warning(_) ->
+    start_instance(),
+    false = ldclient:variation(<<"missing-flag">>, #{key => <<"user-key">>}, false),
+    false = ldclient:variation(<<"missing-flag">>, #{kind => <<"user">>, key => <<>>}, false),
+    [
+        {<<"missing-flag">>, <<"the context has no kind">>},
+        {<<"missing-flag">>, <<"the context key is empty">>}
+    ] = [{FlagKey, Description} ||
+        {warning, ldclient_eval, {?INVALID_CONTEXT_EVALUATION_WARNING, [FlagKey, Description]}} <- collect_sdk_events()].
 
 %%====================================================================
 %% Helpers

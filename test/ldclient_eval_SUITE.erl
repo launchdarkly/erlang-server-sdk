@@ -14,7 +14,7 @@
     sdk_offline/1,
     unknown_flag/1,
     unknown_flag_another/1,
-    context_with_empty_key/1,
+    context_with_empty_key_is_invalid/1,
     off_flag/1,
     off_flag_another/1,
     off_flag_null_off_variation/1,
@@ -90,7 +90,7 @@ all() ->
         sdk_offline,
         unknown_flag,
         unknown_flag_another,
-        context_with_empty_key,
+        context_with_empty_key_is_invalid,
         off_flag,
         off_flag_another,
         off_flag_null_off_variation,
@@ -271,12 +271,21 @@ unknown_flag_another(_) ->
     ActualEvents = lists:sort(extract_events(Events)),
     ExpectedEvents = ActualEvents.
 
-context_with_empty_key(_) ->
-    {{1, false, off}, Events} =
-        ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, #{key => <<>>, name => <<"some-context">>, kind => <<"user">>}, "foo"),
-    ExpectedEvents = lists:sort([{<<"keep-it-off">>, feature_request, 1, false, "foo", off, null}]),
-    ActualEvents = lists:sort(extract_events(Events)),
-    ExpectedEvents = ActualEvents.
+%% A context with an empty key is not valid, and neither is a multi-context
+%% with an empty key in one of its contexts. The evaluation returns the
+%% default value with the user_not_specified reason and creates no events.
+context_with_empty_key_is_invalid(_) ->
+    Contexts = [
+        #{key => <<>>, name => <<"some-context">>, kind => <<"user">>},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<>>}, <<"org">> => #{key => <<"org-key">>}}
+    ],
+    lists:foreach(fun(Context) ->
+        lists:foreach(fun(FlagKey) ->
+            {{null, "foo", {error, user_not_specified}}, []} =
+                ldclient_eval:flag_key_for_context(default, FlagKey, Context, "foo")
+        end, [<<"keep-it-off">>, <<"flag-that-does-not-exist">>]),
+        {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Context, "foo")
+    end, Contexts).
 
 off_flag(_) ->
     {{1, false, off}, Events} = ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, #{key => <<"context123">>, kind => <<"user">>}, "foo"),

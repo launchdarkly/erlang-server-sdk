@@ -91,13 +91,13 @@ flag_key_for_context(Tag, FlagKey, Context, DefaultValue) ->
     Reason :: {error, error_type()}
 ) -> result().
 unknown_flag_result(FlagKey, Context, DefaultValue, Reason) ->
-    case is_valid_context(Context) of
-        true ->
+    case ldclient_context:validate(Context) of
+        ok ->
             ok = maybe_warn_unknown_flag(FlagKey, Reason),
             Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
             {{null, DefaultValue, Reason}, Events};
-        false ->
-            invalid_context_result(FlagKey, DefaultValue)
+        {error, Description} ->
+            invalid_context_result(FlagKey, DefaultValue, Description)
     end.
 
 -spec maybe_warn_unknown_flag(FlagKey :: ldclient_flag:key(), Reason :: {error, error_type()}) -> ok.
@@ -107,23 +107,16 @@ maybe_warn_unknown_flag(_FlagKey, _Reason) ->
     ok.
 
 %% @doc The result for an evaluation with an invalid context: the default
-%% value, the `user_not_specified' error reason, a warning, and no event.
+%% value, the `user_not_specified' error reason, a warning that says why the
+%% context is not valid, and no event.
 %% @private
 %% @end
--spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value()) -> result().
-invalid_context_result(FlagKey, DefaultValue) ->
-    ?LOG_WARNING("Flag ~p evaluated with an invalid context; returning default value", [FlagKey], #{domain => [ldclient]}),
+-spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value(),
+    Description :: binary()) -> result().
+invalid_context_result(FlagKey, DefaultValue, Description) ->
+    ?LOG_WARNING("Flag ~p evaluated with an invalid context (~s); returning default value", [FlagKey, Description],
+        #{domain => [ldclient]}),
     {{null, DefaultValue, {error, user_not_specified}}, []}.
-
-%% `ldclient_context:is_valid/2' pattern-matches on the shape of the map; a
-%% term that is not a context at all must count as invalid rather than raise.
--spec is_valid_context(Context :: term()) -> boolean().
-is_valid_context(Context) ->
-    try
-        ldclient_context:is_valid(Context, true)
-    catch _:_ ->
-        false
-    end.
 
 -spec flag_key_for_context(
     Tag :: atom(),
@@ -383,14 +376,14 @@ flag_recs_for_context(FlagKey, [{FlagKey, Flag} | _], Context, FeatureStore, Tag
 
 -spec flag_for_context_check_valid(ldclient_flag:flag(), ldclient_context:context(), atom(), atom(), result_value()) -> result().
 flag_for_context_check_valid(Flag, Context, FeatureStore, Tag, DefaultValue) ->
-    case ldclient_context:is_valid(Context, true) of
-        true -> flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue);
-        false -> flag_for_invalid_context(Flag, Context, DefaultValue)
+    case ldclient_context:validate(Context) of
+        ok -> flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue);
+        {error, Description} -> flag_for_invalid_context(Flag, Description, DefaultValue)
     end.
 
--spec flag_for_invalid_context(ldclient_flag:flag(), ldclient_context:context(), result_value()) -> result().
-flag_for_invalid_context(#{key := FlagKey} = _Flag, _Context, DefaultValue) ->
-    invalid_context_result(FlagKey, DefaultValue).
+-spec flag_for_invalid_context(ldclient_flag:flag(), Description :: binary(), result_value()) -> result().
+flag_for_invalid_context(#{key := FlagKey} = _Flag, Description, DefaultValue) ->
+    invalid_context_result(FlagKey, DefaultValue, Description).
 
 -spec flag_for_context(ldclient_flag:flag(), ldclient_context:context(), atom(), atom(), result_value()) -> result().
 flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue) ->

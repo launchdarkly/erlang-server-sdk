@@ -22,12 +22,15 @@
     set_private_attributes/2,
     set_private_attributes/3,
     new_from_map/1,
-    is_valid/2,
+    is_valid/1,
     get_canonical_key/1,
     new_from_json/1,
     get_keys_and_kinds/1,
     get_key/2
 ]).
+
+%% For other SDK modules
+-export([validate/1]).
 
 %% Types
 
@@ -461,7 +464,6 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% This will ensure that the context, or contexts of a multi context, have:
 %%
 %% 1.) Valid keys. Key must exist, must be a binary, and cannot be empty.
-%%     When AllowEmptyKey is true, an empty key is valid.
 %%
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
 %%     '-', '.', and '_'. A map without a kind is not valid.
@@ -473,19 +475,29 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% by rules. Some of these issues can be avoided by using the new_from_map function which will convert keys.
 %%
 %% Evaluations which are done against an invalid context will return default values with a reason
-%% of user_not_specified.
+%% of user_not_specified, and they create no events. The event functions, such as
+%% {@link ldclient:identify/2}, send no event for an invalid context.
 %% @end
--spec is_valid(Context :: context(), AllowEmptyKey :: boolean()) -> boolean().
-is_valid(#{kind := <<"multi">>} = Context, _AllowEmptyKey) ->
-    Kinds = get_kinds(Context), %% Will be original type atom()/binary() at this point.
-    lists:foldl(fun(Kind, ValidAcc) ->
-                            #{Kind := ContextPart} = Context,
-                            ValidAcc and is_valid_kind(Kind) and is_valid_part(ContextPart)
-                        end, true, Kinds);
-is_valid(#{key := Key, kind := Kind} = _Context, AllowEmptyKey) when is_binary(Kind), is_binary(Key) ->
-    is_valid_kind(Kind) and is_valid_context_key(Key, AllowEmptyKey);
-%% The kind or the key is missing or is not a binary.
-is_valid(_Context, _AllowEmptyKey) -> false.
+-spec is_valid(Context :: context()) -> boolean().
+is_valid(Context) ->
+    validate(Context) =:= ok.
+
+%% @doc Verify a context, and describe why it is not valid.
+%%
+%% The rules are those of {@link is_valid/1}. For an invalid context, the result describes the first problem
+%% that the check finds. The description does not contain the key or the attribute values of the context, so
+%% the SDK can put it in a log. The term can be of any type. A term that is not a map is not valid.
+%% @private
+%% @end
+-spec validate(Context :: term()) -> ok | {error, Description :: binary()}.
+validate(#{kind := <<"multi">>} = Context) ->
+    validate_parts(filter_kinds(maps:keys(Context)), Context);
+validate(#{kind := Kind} = Context) ->
+    validate_kind_and_key(Kind, Context);
+validate(Context) when is_map(Context) ->
+    {error, <<"the context has no kind">>};
+validate(_Context) ->
+    {error, <<"the context is not a map">>}.
 
 %% @doc A string that describes the entire Context based on Kind and Key values.
 %%
@@ -618,12 +630,6 @@ new_multi_from([] = _Contexts, MultiContext) -> MultiContext.
 ensure_binary(Value) when is_atom(Value) -> atom_to_binary(Value, utf8);
 ensure_binary(Value) when is_binary(Value) -> Value.
 
--spec is_valid_kind(Kind :: binary()) -> boolean().
-is_valid_kind(<<"">> = _Kind) -> false;
-is_valid_kind(<<"kind">> = _Kind) -> false;
-is_valid_kind(Kind) when is_binary(Kind) -> valid_kind_chars(Kind, true);
-is_valid_kind(_Kind) -> false.
-
 %% This could be done with a regex instead, but it would be better to compile the regex for performance.
 %% Considering this is just data, and not a process, keeping that compiled regex around is more complex.
 %% Instead this just does a single comparison for ascii values/ranges.
@@ -670,16 +676,46 @@ binary_keys(MaybeMap) when is_map(MaybeMap) ->
               end, #{}, MaybeMap);
 binary_keys(MaybeMap) -> MaybeMap.
 
-%% Verify a context key. An empty key is valid only when AllowEmpty is true.
--spec is_valid_context_key(Key :: binary(), AllowEmpty :: boolean()) -> boolean().
-is_valid_context_key(<<>> = _Key, true = _AllowEmpty) -> true;
-is_valid_context_key(<<>> = _Key, false = _AllowEmpty) -> false;
-is_valid_context_key(Key, _AllowEmpty)  when is_binary(Key) -> true.
+%% Verify each context of a multi context. The kinds are the keys of the multi context.
+-spec validate_parts(Kinds :: [term()], Context :: map()) -> ok | {error, binary()}.
+validate_parts([], _Context) ->
+    ok;
+validate_parts([Kind | Kinds], Context) ->
+    #{Kind := ContextPart} = Context,
+    case validate_part(Kind, ContextPart) of
+        ok -> validate_parts(Kinds, Context);
+        {error, Description} -> {error, <<"in the multi-context, ", Description/binary>>}
+    end.
 
+-spec validate_part(Kind :: term(), ContextPart :: term()) -> ok | {error, binary()}.
+validate_part(Kind, ContextPart) when is_map(ContextPart) ->
+    validate_kind_and_key(Kind, ContextPart);
+validate_part(_Kind, _ContextPart) ->
+    {error, <<"the context is not a map">>}.
 
--spec is_valid_part(ContextPart :: context_part()) -> boolean().
-is_valid_part(#{key := Key} = _ContextPart) when is_binary(Key) -> true;
-is_valid_part(_ContextPart) -> false.
+-spec validate_kind_and_key(Kind :: term(), Context :: map()) -> ok | {error, binary()}.
+validate_kind_and_key(Kind, Context) ->
+    case validate_kind(Kind) of
+        ok -> validate_key(Context);
+        Error -> Error
+    end.
+
+-spec validate_kind(Kind :: term()) -> ok | {error, binary()}.
+validate_kind(Kind) when not is_binary(Kind) -> {error, <<"the context kind is not a binary">>};
+validate_kind(<<>>) -> {error, <<"the context kind is empty">>};
+validate_kind(<<"kind">>) -> {error, <<"the context kind cannot be \"kind\"">>};
+validate_kind(Kind) ->
+    case valid_kind_chars(Kind, true) of
+        true -> ok;
+        false -> {error, <<"the context kind has characters that are not allowed">>}
+    end.
+
+%% A key must be a binary, and it cannot be empty.
+-spec validate_key(Context :: map()) -> ok | {error, binary()}.
+validate_key(#{key := <<>>}) -> {error, <<"the context key is empty">>};
+validate_key(#{key := Key}) when is_binary(Key) -> ok;
+validate_key(#{key := _Key}) -> {error, <<"the context key is not a binary">>};
+validate_key(_Context) -> {error, <<"the context has no key">>}.
 
 %% Encode a key for use in a canonical key.
 -spec encode_key(Key :: binary()) -> binary().

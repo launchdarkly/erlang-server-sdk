@@ -32,6 +32,7 @@
     can_create_multi_context_from_map/1,
     can_validate_single_context/1,
     can_validate_multi_context/1,
+    invalid_contexts_are_described/1,
     can_set_private_attributes/1,
     can_get_built_in_attributes/1,
     can_encode_context_key/1,
@@ -72,6 +73,7 @@ all() ->
         can_create_multi_context_from_map,
         can_validate_single_context,
         can_validate_multi_context,
+        invalid_contexts_are_described,
         can_set_private_attributes,
         can_get_built_in_attributes,
         can_encode_context_key,
@@ -179,7 +181,7 @@ can_merge_multi_context_with_single_contexts(_) ->
         <<"device">> := #{key := <<"device-key">>}
     } = MergedContext,
     %% Verify it's valid
-    true = ldclient_context:is_valid(MergedContext, false),
+    true = ldclient_context:is_valid(MergedContext),
     %% Verify get_kinds returns all three kinds
     Kinds = ldclient_context:get_kinds(MergedContext),
     true = lists:member(<<"user">>, Kinds),
@@ -207,7 +209,7 @@ can_merge_multiple_multi_contexts(_) ->
         <<"app">> := #{key := <<"app-key">>}
     } = MergedContext,
     %% Verify it's valid
-    true = ldclient_context:is_valid(MergedContext, false).
+    true = ldclient_context:is_valid(MergedContext).
 
 merging_multi_with_overlapping_kinds_uses_last(_) ->
     %% Create a multi context with user and org
@@ -255,16 +257,16 @@ setting_attribute_by_atom_uses_binary(_) ->
         ldclient_context:set(myAttribute, <<"myValue">>, ldclient_context:new(<<"org-key">>, <<"org">>)).
 
 can_validate_kinds(_) ->
-    true = ldclient_context:is_valid_kind(<<"user">>),
-    true = ldclient_context:is_valid_kind(<<"org">>),
-    true = ldclient_context:is_valid_kind(<<"_._">>),
-    false = ldclient_context:is_valid_kind(<<"kind">>),
-    false = ldclient_context:is_valid_kind(<<" ">>),
-    false = ldclient_context:is_valid_kind(<<>>),
-    false = ldclient_context:is_valid_kind(<<"">>),
-    true = ldclient_context:is_valid_kind(<<"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-">>),
+    ok = ldclient_context:validate_kind(<<"user">>),
+    ok = ldclient_context:validate_kind(<<"org">>),
+    ok = ldclient_context:validate_kind(<<"_._">>),
+    {error, _} = ldclient_context:validate_kind(<<"kind">>),
+    {error, _} = ldclient_context:validate_kind(<<" ">>),
+    {error, _} = ldclient_context:validate_kind(<<>>),
+    {error, _} = ldclient_context:validate_kind(<<"">>),
+    ok = ldclient_context:validate_kind(<<"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-">>),
     lists:foreach(fun(Grapheme) ->
-        false = ldclient_context:is_valid_kind(Grapheme)
+        {error, _} = ldclient_context:validate_kind(Grapheme)
                   end,
         [
             <<"$"/utf8>>, <<"%"/utf8>>, <<"&"/utf8>>, <<"'"/utf8>>, <<"("/utf8>>, <<")"/utf8>>, <<"*"/utf8>>,
@@ -342,29 +344,66 @@ can_create_multi_context_from_map(_) ->
     }).
 
 can_validate_single_context(_) ->
-    false = ldclient_context:is_valid(#{key => <<"good-key">>}, false),
-    true = ldclient_context:is_valid(#{key => <<"good-key">>, kind => <<"good-kind">>}, false),
-    false = ldclient_context:is_valid(#{key => <<>>, kind => <<"good-kind">>}, false),
-    false = ldclient_context:is_valid(#{key => 17, kind => <<"good-kind">>}, false),
-    false = ldclient_context:is_valid(#{key => <<"good-key">>, kind => <<"bad$kind">>}, false),
-    false = ldclient_context:is_valid(#{key => <<>>}, false).
+    false = ldclient_context:is_valid(#{key => <<"good-key">>}),
+    true = ldclient_context:is_valid(#{key => <<"good-key">>, kind => <<"good-kind">>}),
+    false = ldclient_context:is_valid(#{key => <<>>, kind => <<"good-kind">>}),
+    false = ldclient_context:is_valid(#{key => 17, kind => <<"good-kind">>}),
+    false = ldclient_context:is_valid(#{key => <<"good-key">>, kind => <<"bad$kind">>}),
+    false = ldclient_context:is_valid(#{key => <<>>}).
 
 can_validate_multi_context(_) ->
     true = ldclient_context:is_valid(#{
         kind => <<"multi">>,
         <<"user">> => #{key => <<"user-key">>},
         <<"org">> => #{key => <<"org-key">>}
-    }, false),
+    }),
     false = ldclient_context:is_valid(#{
         kind => <<"multi">>,
         <<"user">> => <<"not-a-context">>,
         <<"org">> => #{key => <<"org-key">>}
-    }, false),
+    }),
     false = ldclient_context:is_valid(#{
         kind => <<"multi">>,
         <<"us$er">> => #{key => <<"user-key">>},
         <<"org">> => #{key => <<"org-key">>}
-    }, false).
+    }),
+    %% Each context of a multi-context must have a key that is not empty.
+    false = ldclient_context:is_valid(#{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<>>},
+        <<"org">> => #{key => <<"org-key">>}
+    }).
+
+%% The description of an invalid context says what is wrong with it. It
+%% does not contain the key or other values of the context.
+invalid_contexts_are_described(_) ->
+    ok = ldclient_context:validate(ldclient_context:new(<<"user-key">>)),
+    ok = ldclient_context:validate(ldclient_context:new_multi_from([
+        ldclient_context:new(<<"user-key">>),
+        ldclient_context:new(<<"org-key">>, <<"org">>)
+    ])),
+    Cases = [
+        {not_a_context, <<"the context is not a map">>},
+        {#{key => <<"user-key">>}, <<"the context has no kind">>},
+        {#{kind => user, key => <<"user-key">>}, <<"the context kind is not a binary">>},
+        {#{kind => <<>>, key => <<"user-key">>}, <<"the context kind is empty">>},
+        {#{kind => <<"kind">>, key => <<"user-key">>}, <<"the context kind cannot be \"kind\"">>},
+        {#{kind => <<"bad$kind">>, key => <<"user-key">>},
+            <<"the context kind has characters that are not allowed">>},
+        {#{kind => <<"user">>}, <<"the context has no key">>},
+        {#{kind => <<"user">>, key => 17}, <<"the context key is not a binary">>},
+        {#{kind => <<"user">>, key => <<>>}, <<"the context key is empty">>},
+        {#{kind => <<"multi">>, <<"user">> => #{key => <<>>}},
+            <<"in the multi-context, the context key is empty">>},
+        {#{kind => <<"multi">>, <<"org">> => <<"not-a-context">>},
+            <<"in the multi-context, the context is not a map">>},
+        {#{kind => <<"multi">>, <<"us$er">> => #{key => <<"user-key">>}},
+            <<"in the multi-context, the context kind has characters that are not allowed">>}
+    ],
+    lists:foreach(fun({Context, Description}) ->
+        {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
+        {false, Context} = {ldclient_context:is_valid(Context), Context}
+    end, Cases).
 
 can_set_private_attributes(_) ->
     #{private_attributes := [<<"attr1">>, <<"attr2">>]} =
@@ -448,8 +487,7 @@ map_without_kind_is_not_valid(_) ->
             custom => #{<<"kind">> => <<"org">>}, private_attribute_names => [<<"first_name">>]}
     ],
     lists:foreach(fun(Map) ->
-        false = ldclient_context:is_valid(Map, true),
-        false = ldclient_context:is_valid(Map, false)
+        false = ldclient_context:is_valid(Map)
     end, MapsWithoutKind).
 
 can_get_context_keys(_) ->

@@ -76,6 +76,8 @@ use_variation_with_all_types_context() ->
 use_every_client_function_with_contexts() ->
     Context = ldclient_context:new(<<"user-key">>),
     MultiContext = ldclient_context:new_multi_from([Context, ldclient_context:new(<<"org-key">>, <<"org">>)]),
+    true = ldclient_context:is_valid(Context),
+    true = ldclient_context:is_valid(MultiContext),
     _ = ldclient:variation(<<"flag-key">>, Context, false),
     _ = ldclient:variation(<<"flag-key">>, MultiContext, false, instance_name),
     _ = ldclient:variation_detail(<<"flag-key">>, Context, false),

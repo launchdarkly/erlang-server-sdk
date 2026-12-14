@@ -332,18 +332,20 @@ track_metric(Key, Context, Data, Metric, Tag) ->
         ldclient_event_server:add_event(Tag, Event, #{})
     end).
 
-%% @doc Call a function when the context is valid for an event. Otherwise log a warning and return ok.
+%% @doc Call a function when the context is valid for an event. Otherwise log a warning that says why the
+%% context is not valid, and return ok.
 %%
-%% The context must have a kind and a key. An empty key is not valid.
+%% The context must have a valid kind and a key that is not empty. Each context of a multi context must too.
+%% See {@link ldclient_context:is_valid/1}.
 %% @private
 %% @end
 -spec when_is_valid_context(Function :: atom(), Context :: ldclient_context:context(), Fun :: function()) -> ok.
 when_is_valid_context(Function, Context, Fun) ->
-    case ldclient_context:is_valid(Context, false) of
-        true -> Fun();
-        false ->
-            ?LOG_WARNING("~p called with an invalid context; the SDK does not send an event", [Function],
-                #{domain => [ldclient]})
+    case ldclient_context:validate(Context) of
+        ok -> Fun();
+        {error, Description} ->
+            ?LOG_WARNING("~p called with an invalid context (~s); the SDK does not send an event",
+                [Function, Description], #{domain => [ldclient]})
     end.
 
 %% @doc Emit the flag evaluation timing event.

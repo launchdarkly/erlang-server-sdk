@@ -27,7 +27,8 @@
     payload_id_differs/1,
     add_flag_eval_events_flush_in_experiment_fallthrough/1,
     add_flag_eval_events_flush_in_experiment_rule_match/1,
-    map_without_kind_creates_no_events/1
+    map_without_kind_creates_no_events/1,
+    empty_key_creates_no_events/1
 ]).
 
 %%====================================================================
@@ -51,7 +52,8 @@ all() ->
         payload_id_differs,
         add_flag_eval_events_flush_in_experiment_fallthrough,
         add_flag_eval_events_flush_in_experiment_rule_match,
-        map_without_kind_creates_no_events
+        map_without_kind_creates_no_events,
+        empty_key_creates_no_events
     ].
 
 init_per_suite(Config) ->
@@ -1087,6 +1089,32 @@ map_without_kind_creates_no_events(_) ->
         ok = ldclient:track(<<"event-foo">>, Map, #{}),
         ok = ldclient:track_metric(<<"event-foo">>, Map, #{}, 1)
     end, MapsWithoutKind),
+    %% A valid context makes the flush send a payload. The payload holds only its event.
+    ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
+    ok = ldclient_event_server:flush(default),
+    {[
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{<<"key">> := <<"valid-key">>, <<"kind">> := <<"user">>}
+        }
+    ], _} = receive_events().
+
+%% A context with an empty key is not valid, and neither is a multi-context
+%% with an empty key in one of its contexts. Evaluations and the event
+%% functions create no events for them.
+empty_key_creates_no_events(_) ->
+    ContextsWithEmptyKey = [
+        #{kind => <<"user">>, key => <<>>},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<>>}, <<"org">> => #{key => <<"org-key">>}}
+    ],
+    register_event_forwarding_process(),
+    lists:foreach(fun(Context) ->
+        false = ldclient:variation(<<"abc">>, Context, false),
+        {null, false, {error, user_not_specified}} = ldclient:variation_detail(<<"abc">>, Context, false),
+        ok = ldclient:identify(Context),
+        ok = ldclient:track(<<"event-foo">>, Context, #{}),
+        ok = ldclient:track_metric(<<"event-foo">>, Context, #{}, 1)
+    end, ContextsWithEmptyKey),
     %% A valid context makes the flush send a payload. The payload holds only its event.
     ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
     ok = ldclient_event_server:flush(default),

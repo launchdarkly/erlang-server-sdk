@@ -1616,7 +1616,7 @@ unformattable_events_do_not_lose_the_batch(_) ->
     register_collector(),
     try
         BadContext = ldclient_context:new_from_map(#{key => <<"fmt-bad">>, kind => <<"user">>, <<"obj">> => #{1 => 2}}),
-        true = ldclient_context:is_valid(BadContext, false),
+        true = ldclient_context:is_valid(BadContext),
         Eval = ldclient_event:new_for_unknown_flag(<<"fmt-flag">>, BadContext, false, {error, flag_not_found}),
         ok = ldclient_event_server:add_event(Tag, Eval, #{}),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"fmt-ok">>), #{}),

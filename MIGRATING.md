@@ -237,7 +237,7 @@ end
 
 **Version 4.0 accepts only contexts.** Version 3.x also accepted users in the legacy user format: the maps of the `ldclient_user` module, and any other map that has no `kind`. Version 4.0 removes the `ldclient_user` module and `ldclient_context:new_from_user/1`. A map without a `kind` is not a valid context.
 
-The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x.
+The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x, unless its key is empty. To learn more, read [Understanding contexts with an empty key](#understanding-contexts-with-an-empty-key).
 
 #### Why this is a major version
 
@@ -249,11 +249,19 @@ The change can break an application that passes users to the SDK. After you upgr
 
 In 4.0, the SDK handles a map without a `kind` as it handles every other invalid context:
 
-* `ldclient:variation/3,4` returns the default value. `ldclient:variation_detail/3,4` returns the default value with the reason `{error, user_not_specified}`. The SDK logs a warning and sends no analytics events for the evaluation.
+* `ldclient:variation/3,4` returns the default value. `ldclient:variation_detail/3,4` returns the default value with the reason `{error, user_not_specified}`. The SDK logs a warning that says why the context is invalid, and sends no analytics events for the evaluation.
 * `ldclient:all_flags_state/1,2,3` returns `null` for each flag.
-* `ldclient:identify/1,2`, `ldclient:track/3,4` and `ldclient:track_metric/4,5` log a warning and send no event.
+* `ldclient:identify/1,2`, `ldclient:track/3,4` and `ldclient:track_metric/4,5` log a warning that says why the context is invalid, and send no event.
 
 The SDK does not convert the map. For example, `#{key => <<"user-key-123abc">>}` does not become a `user` context.
+
+#### Understanding contexts with an empty key
+
+In 3.x, the SDK evaluated flags for a context with an empty key, `<<>>`. It allowed the empty key in evaluations so that it could evaluate legacy users. In 4.0, a context with an empty key is invalid for evaluations too. The SDK handles it as it handles a map without a `kind`.
+
+A multi-context is invalid if one of its contexts has an empty key. In 3.x, the SDK accepted such a multi-context for evaluations and for events.
+
+`ldclient_context:is_valid/1` replaces `ldclient_context:is_valid/2`. The second argument of `is_valid/2` chose whether an empty key was valid. In 4.0, an empty key always makes a context invalid.
 
 #### Replacing a user with a context
 
@@ -351,6 +359,7 @@ A private attribute of a context uses the attribute name of the context, such as
 | `ldclient_user:set_private_attribute_names/2` | `ldclient_context:set_private_attributes/2` |
 | `ldclient_user:scrub/2`, `ldclient_user:event_format/1` | No replacement. The SDK removes private attributes when it sends events. |
 | `ldclient_context:new_from_user/1` | `ldclient_context:new/1,2` with `ldclient_context:set/3`, or `ldclient_context:new_from_map/1` |
+| `ldclient_context:is_valid/2` | `ldclient_context:is_valid/1`. An empty key always makes a context invalid. |
 | `ldclient_user:user()` | `ldclient_context:context()` |
 | `ldclient_user:key()` | `ldclient_context:key()` |
 | `ldclient_user:attribute()` | `ldclient_context:attribute_key()` |
