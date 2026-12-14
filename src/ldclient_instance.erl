@@ -32,7 +32,10 @@
 %% settings owns no part of an instance, so its claim goes to the next
 %% request. For any other claim, the server gives the claim to a new cleanup
 %% process. The cleanup process stops the parts of the instance that exist,
-%% and then the server removes the settings. Then the tag is free.
+%% and then the server removes the settings. Then the tag is free. The
+%% cleanup process calls `terminate' of the feature store also when `init'
+%% of the store did not run or did not complete. The cleanup process ignores
+%% errors from `terminate'.
 %%
 %% A start that raises an error after it starts the supervisor of the
 %% instance can leave a partly started instance. Later calls see that
@@ -226,8 +229,8 @@ init([]) ->
 %% Behavior callbacks
 %%===================================================================
 
--spec handle_call(Request :: request() | term(), From :: gen_server:from(), State :: state()) ->
-    {reply, ok | {error, unknown_request}, NewState :: state()} | {noreply, NewState :: state()}.
+-spec handle_call(Request :: request(), From :: gen_server:from(), State :: state()) ->
+    {reply, ok, NewState :: state()} | {noreply, NewState :: state()}.
 handle_call({claim, Tag, Kind}, From, State = #{tags := Tags}) ->
     case Tags of
         #{Tag := TagState = #{waiting := Waiting}} ->
@@ -244,9 +247,7 @@ handle_call({release, Tag, Ref, Outcome}, _From, State = #{monitors := Monitors}
     Holder = #{ref := Ref, monitor := Monitor} = get_holder(Tag, State),
     true = erlang:demonitor(Monitor, [flush]),
     ok = apply_outcome(Tag, Holder, Outcome),
-    {reply, ok, next(Tag, State#{monitors := maps:remove(Monitor, Monitors)})};
-handle_call(_Request, _From, State) ->
-    {reply, {error, unknown_request}, State}.
+    {reply, ok, next(Tag, State#{monitors := maps:remove(Monitor, Monitors)})}.
 
 -spec handle_cast(Request :: term(), State :: state()) -> {noreply, NewState :: state()}.
 handle_cast(_Request, State) ->
@@ -551,6 +552,10 @@ stop_parts(Tag) ->
 -spec cleanup(Claim :: claim()) -> ok.
 cleanup(Claim = #{tag := Tag}) ->
     SupName = get_ref_from_tag(instance, Tag),
+    %% The holder can exit inside its `start_child' call. Then this check
+    %% finds the new child only if `ldclient_sup' gets that call before this
+    %% `which_children' call. This order holds on a local node. But OTP
+    %% promises the order of messages only from one sender to one receiver.
     case lists:keymember(SupName, 1, supervisor:which_children(ldclient_sup)) of
         true ->
             _ = catch ldclient_updater:stop(get_ref_from_tag(instance_stream, Tag)),
