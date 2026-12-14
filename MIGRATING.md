@@ -239,7 +239,15 @@ end
 
 In 3.x, a call for a running tag returned the same error, but first it replaced the settings of the running instance with the new options. The instance then used a mix of its old and new options. Evaluations used the new `feature_store` option immediately, and `ldclient:is_offline/1` and `ldclient:initialized/1` used the new `offline` option. Each SDK process of the instance used the new options, such as the SDK key, after it restarted. A call for a tag whose instance was restarting also replaced the settings, and then it raised a `case_clause` error.
 
-In 4.0, the SDK runs calls to `start_instance` and `stop_instance` one at a time, for all tags. A start that takes a long time delays the other calls until it completes.
+In 4.0, the SDK runs the `start_instance` and `stop_instance` calls for one tag one at a time, in the order of the calls. A call for a tag that another start or stop is using waits until that start or stop completes:
+
+- A second start waits for the first start. If the first start succeeds, the second start returns `{error, already_started, Pid}`. If the first start fails, the second start starts the instance with its own options.
+- A stop waits for the start, and then stops the instance.
+- A start waits for the stop, and then starts a new instance.
+
+Calls for different tags do not wait for each other, except in the steps that add or remove the supervisor of an instance. Those steps include the `init/2` of a custom event dispatcher. Thus a start that waits for its feature store, for example for an unreachable Redis server, does not delay the calls for other tags.
+
+If the process that calls `start_instance` or `stop_instance` exits before the call returns, the SDK stops the parts of the instance that exist and removes its options. Then the tag is free for a new start.
 
 #### Changing the options of a running instance
 

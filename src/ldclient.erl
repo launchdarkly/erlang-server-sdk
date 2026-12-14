@@ -126,12 +126,25 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% with. Returns `{error, start_failed, Reason}' when the instance cannot
 %% start. In that case no part of the instance stays running.
 %%
-%% The SDK runs the starts and stops of all instances one at a time. Do not
-%% call `start_instance' or `stop_instance' from code that the SDK runs while
-%% it starts or stops an instance, such as a custom feature store, update
-%% requestor, data source or event dispatcher. Such a call fails, or it waits
-%% for the start or stop that runs it and never returns. Then all later
-%% starts and stops wait too.
+%% The SDK runs the starts and stops of one tag one at a time, in the order
+%% of the calls. A start for a tag that another start or stop uses waits
+%% until that start or stop completes. If an earlier start succeeds, this
+%% start returns `{error, already_started, Pid}'. If it fails, this start
+%% starts the instance with its own options. Starts and stops of different
+%% tags do not wait for each other, except in the steps that add or remove
+%% the supervisor of an instance. Those steps include the `init/2' of a
+%% custom event dispatcher.
+%%
+%% If the process that calls this function exits before the call returns,
+%% the SDK stops the parts of the instance that exist and removes its
+%% options.
+%%
+%% Do not call `start_instance' or `stop_instance' from code that the SDK
+%% runs while it starts or stops an instance, such as a custom feature store,
+%% update requestor, data source or event dispatcher. A call for the tag that
+%% the code starts or stops waits for that start or stop, and never returns.
+%% Then later starts and stops of that tag wait too. A call from a custom
+%% event dispatcher also makes the starts and stops of all tags wait.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.
@@ -156,6 +169,10 @@ stop_instance() ->
 %% @doc Stop client with the custom name
 %%
 %% This is useful if a client instance was started with a custom name.
+%%
+%% A stop for a tag that a start or another stop uses waits until that start
+%% or stop completes. If the process that calls this function exits before
+%% the call returns, the SDK completes the stop.
 %%
 %% Do not call this function from code that the SDK runs while it starts or
 %% stops an instance. See {@link start_instance/3}.
