@@ -1081,14 +1081,16 @@ map_without_kind_creates_no_events(_) ->
             custom => #{<<"kind">> => <<"org">>}, private_attribute_names => [<<"name">>]},
         #{<<"key">> => <<"no-kind">>, <<"custom">> => #{<<"key">> => <<"other-key">>}}
     ],
+    %% new_from_map/1 does not give a kind to these maps.
+    ContextsFromMaps = [ldclient_context:new_from_map(Map) || Map <- MapsWithoutKind],
     register_event_forwarding_process(),
     lists:foreach(fun(Map) ->
         false = ldclient:variation(<<"abc">>, Map, false),
-        {null, false, _Reason} = ldclient:variation_detail(<<"abc">>, Map, false),
+        {null, false, {error, user_not_specified}} = ldclient:variation_detail(<<"abc">>, Map, false),
         ok = ldclient:identify(Map),
         ok = ldclient:track(<<"event-foo">>, Map, #{}),
         ok = ldclient:track_metric(<<"event-foo">>, Map, #{}, 1)
-    end, MapsWithoutKind),
+    end, MapsWithoutKind ++ ContextsFromMaps),
     %% A valid context makes the flush send a payload. The payload holds only its event.
     ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
     ok = ldclient_event_server:flush(default),

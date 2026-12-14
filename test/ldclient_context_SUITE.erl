@@ -29,6 +29,7 @@
     can_validate_kinds/1,
     can_set_built_in_attributes/1,
     can_create_single_from_map/1,
+    map_without_kind_from_map_is_not_valid/1,
     can_create_multi_context_from_map/1,
     can_validate_single_context/1,
     can_validate_multi_context/1,
@@ -70,6 +71,7 @@ all() ->
         can_validate_kinds,
         can_set_built_in_attributes,
         can_create_single_from_map,
+        map_without_kind_from_map_is_not_valid,
         can_create_multi_context_from_map,
         can_validate_single_context,
         can_validate_multi_context,
@@ -294,12 +296,12 @@ can_set_built_in_attributes(_) ->
         ldclient_context:new(<<"before-key">>)).
 
 can_create_single_from_map(_) ->
-    #{key := <<"my-key">>, kind := <<"user">>} = ldclient_context:new_from_map(#{key => <<"my-key">>}),
-    #{key := <<"my-key">>, kind := <<"the-kind">>} =
+    #{key := <<"my-key">>, kind := <<"the-kind">>} = WithAtomKind =
         ldclient_context:new_from_map(#{key => <<"my-key">>, kind => <<"the-kind">>}),
-    #{key := <<"my-key">>} = ldclient_context:new_from_map(#{<<"key">> => <<"my-key">>}),
-    #{key := <<"my-key">>, kind := <<"the-kind">>} =
+    true = ldclient_context:is_valid(WithAtomKind),
+    #{key := <<"my-key">>, kind := <<"the-kind">>} = WithBinaryKind =
         ldclient_context:new_from_map(#{<<"key">> => <<"my-key">>, <<"kind">> => <<"the-kind">>}),
+    true = ldclient_context:is_valid(WithBinaryKind),
     #{key := <<"my-key">>, kind := <<"user">>, attributes := #{<<"nested">> := #{
         <<"deeper">> := #{
             <<"value">> := <<"my-value">>
@@ -309,6 +311,21 @@ can_create_single_from_map(_) ->
             value => <<"my-value">>
         }
     }}}).
+
+%% new_from_map/1 does not give a kind to a map that has no kind. The result is not valid.
+map_without_kind_from_map_is_not_valid(_) ->
+    Cases = [
+        {#{key => <<"my-key">>}, #{key => <<"my-key">>}},
+        {#{<<"key">> => <<"my-key">>}, #{key => <<"my-key">>}},
+        {#{key => <<"my-key">>, <<"name">> => <<"the-name">>, attributes => #{nested => #{deeper => 1}}},
+            #{key => <<"my-key">>, name => <<"the-name">>, attributes => #{<<"nested">> => #{<<"deeper">> => 1}}}}
+    ],
+    lists:foreach(fun({Map, Expected}) ->
+        Context = ldclient_context:new_from_map(Map),
+        {Expected, Map} = {Context, Map},
+        {false, Map} = {ldclient_context:is_valid(Context), Map},
+        {{error, <<"the context has no kind">>}, Map} = {ldclient_context:validate(Context), Map}
+    end, Cases).
 
 can_create_multi_context_from_map(_) ->
     #{
@@ -341,7 +358,19 @@ can_create_multi_context_from_map(_) ->
         <<"location">> => #{
             key => <<"location-key">>
         }
-    }).
+    }),
+    %% The kind can have a binary key.
+    #{
+        kind := <<"multi">>,
+        <<"user">> := #{key := <<"user-key">>},
+        <<"org">> := #{key := <<"org-key">>}
+    } = WithBinaryKind = ldclient_context:new_from_map(#{
+        <<"kind">> => <<"multi">>,
+        <<"user">> => #{<<"key">> => <<"user-key">>},
+        <<"org">> => #{key => <<"org-key">>}
+    }),
+    3 = map_size(WithBinaryKind),
+    true = ldclient_context:is_valid(WithBinaryKind).
 
 can_validate_single_context(_) ->
     false = ldclient_context:is_valid(#{key => <<"good-key">>}),

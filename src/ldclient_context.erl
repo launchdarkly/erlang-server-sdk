@@ -1,6 +1,6 @@
 %%-------------------------------------------------------------------
 %% @doc Context data type
-%% When constructing a context by hand, not using new/1, new/2 or new_from_map,
+%% When constructing a context by hand or with new_from_map, not using new/1 or new/2,
 %% then you must include a kind attribute.
 %%
 %% A map without a kind attribute is not a valid context. The SDK does not
@@ -206,6 +206,9 @@ new_multi_from(Contexts) ->
 %% If the map contains a 'kind' attribute, with the value of `<<"multi">>', then a multi context will be created,
 %% and each top level field in the map will be a component of that context.
 %%
+%% If the map does not contain a 'kind' attribute, then the result has no kind, and it is not a valid context.
+%% To create a context of the `<<"user">>' kind from a key, use {@link new/1}.
+%%
 %% If the input map contains invalid data, such as bad kinds, then the context will still be created.
 %% If the context contains invalid data, then evaluations will return default values with a reason of
 %% 'user_not_specified'.
@@ -215,10 +218,11 @@ new_multi_from(Contexts) ->
 %% #{key => <<"the-key">>, <<"key">> => <<"the-key">>}
 %% '''
 %%
-%% Create a context without a kind specified:
+%% Create a context of the user kind:
 %% ```
 %% ldclient_context:new_from_map(#{
 %%     key => <<"my-key">>,
+%%     kind => <<"user">>,
 %%     attributes => #{
 %%         nested => #{
 %%             deeper => #{
@@ -239,7 +243,6 @@ new_multi_from(Contexts) ->
 %%         }
 %%     }
 %% }.
-%% No kind was included, so it was defaulted to a <<"user">> kind.
 %% Notice that all the keys, and nested keys, within attributes have been converted to binaries.
 %% '''
 %%
@@ -296,10 +299,12 @@ new_from_map(#{kind := <<"multi">>} = MapContext) ->
                 end, #{kind => <<"multi">>}, Kinds);
 new_from_map(#{kind := _Kind} = MapContext) ->
     format_context_part(MapContext);
-%% There isn't a kind, or the kind is not keyed with a kind atom.
+%% The kind is keyed with a binary.
+new_from_map(#{<<"kind">> := Kind} = MapContext) ->
+    new_from_map(MapContext#{kind => ensure_binary(Kind)});
+%% There is no kind. The result has no kind, so it is not a valid context.
 new_from_map(MapContext) ->
-    Kind = maps:get(kind, MapContext, maps:get(<<"kind">>, MapContext, <<"user">>)),
-    new_from_map(MapContext#{kind => ensure_binary(Kind)}).
+    format_context_part(MapContext).
 
 %% @doc Set an attribute value with the specified key in a single kind context.
 %%

@@ -207,9 +207,14 @@ maps_without_kind() ->
         #{<<"key">> => <<"no-kind">>, <<"anonymous">> => true}
     ].
 
+%% Maps without a kind, and the results of new_from_map/1 for these maps.
+%% new_from_map/1 does not give a kind to a map that has no kind.
+maps_without_kind_and_contexts_from_them() ->
+    maps_without_kind() ++ [ldclient_context:new_from_map(Map) || Map <- maps_without_kind()].
+
 %% Contexts that are not valid for different reasons.
 invalid_contexts() ->
-    maps_without_kind() ++ [
+    maps_without_kind_and_contexts_from_them() ++ [
         #{kind => <<"user">>, key => <<>>},
         #{kind => <<"bad$kind">>, key => <<"no-kind">>},
         #{kind => <<"multi">>, <<"user">> => #{key => <<"no-kind">>}, <<"org">> => #{key => <<>>}}
@@ -1430,7 +1435,7 @@ map_without_kind_is_an_invalid_context(_) ->
             ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, Map, "foo"),
         "foo" = ldclient:variation(<<"keep-it-off">>, Map, "foo"),
         {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Map, "foo")
-    end, maps_without_kind()).
+    end, maps_without_kind_and_contexts_from_them()).
 
 %% For an invalid context, all_flags_state evaluates no flags. The state from
 %% all_flags_state/3 is not valid and has no flags. all_flags_state/1,2

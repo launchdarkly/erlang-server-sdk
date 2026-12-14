@@ -257,6 +257,26 @@ The change to `all_flags_state` applies to every invalid context. In 3.x, for an
 
 The SDK does not convert the map. For example, `#{key => <<"user-key-123abc">>}` does not become a `user` context.
 
+`ldclient_context:new_from_map/1` does not give a kind to a map without a `kind`. In 3.x, it gave the map the `user` kind. In 4.0, the result has no kind, so it is an invalid context. Put the kind in the map, with the key `kind` or `<<"kind">>`, or create the context with `ldclient_context:new/1`:
+
+```erlang
+%% In 3.x, this is a user context. In 4.0, it is an invalid context.
+ldclient_context:new_from_map(#{key => <<"user-key-123abc">>, name => <<"Sandy">>}).
+
+%% In 4.0, both of these are user contexts.
+ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"user-key-123abc">>, name => <<"Sandy">>}).
+ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"user-key-123abc">>)).
+```
+
+```elixir
+# In 3.x, this is a user context. In 4.0, it is an invalid context.
+:ldclient_context.new_from_map(%{key: "user-key-123abc", name: "Sandy"})
+
+# In 4.0, both of these are user contexts.
+:ldclient_context.new_from_map(%{kind: "user", key: "user-key-123abc", name: "Sandy"})
+:ldclient_context.set(:name, "Sandy", :ldclient_context.new("user-key-123abc"))
+```
+
 #### Understanding contexts with an empty key
 
 In 3.x, the SDK evaluated flags for a context with an empty key, `<<>>`. It allowed the empty key in evaluations so that it could evaluate legacy users. In 4.0, a context with an empty key is invalid for evaluations too. The SDK handles it as it handles a map without a `kind`.
@@ -309,9 +329,9 @@ For a context of another kind, give the kind as the second argument:
 :ldclient_context.new("org-key-123abc", "org")
 ```
 
-You can also create a context from a map with `ldclient_context:new_from_map/1`. The map must have the shape of a context: put the custom attributes in the `attributes` map, and use context attribute names in `private_attributes`. If the map has no `kind`, the result is a `user` context.
+You can also create a context from a map with `ldclient_context:new_from_map/1`. The map must have the shape of a context: put the custom attributes in the `attributes` map, and use context attribute names in `private_attributes`. The map must have a `kind`. If the map has no `kind`, the result is an invalid context.
 
-Do not pass a map in the 3.x user format to `new_from_map/1`. The function does not convert the fields of a user. It keeps top-level keys such as `email`, `custom` and `private_attribute_names` at the top level of the context. Evaluations do not read these keys, so rules on these attributes do not match. The SDK sends these keys in analytics events. Because `private_attribute_names` is not a context field, the SDK does not redact the attributes that it names. To convert a user map, read [Converting a map in the 3.x user format](#converting-a-map-in-the-3x-user-format).
+Do not pass a map in the 3.x user format to `new_from_map/1`. A map in this format has no `kind`, so the result is an invalid context. If you add a `kind` to the map, the function still does not convert the fields of a user. It keeps top-level keys such as `email`, `custom` and `private_attribute_names` at the top level of the context. Evaluations do not read these keys, so rules on these attributes do not match. The SDK sends these keys in analytics events. Because `private_attribute_names` is not a context field, the SDK does not redact the attributes that it names. To convert a user map, read [Converting a map in the 3.x user format](#converting-a-map-in-the-3x-user-format).
 
 ```erlang
 Context = ldclient_context:new_from_map(#{
