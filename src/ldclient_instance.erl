@@ -27,11 +27,12 @@
 %% The instance server stores only the claims. The process that has a claim
 %% gets the free or running state from `ldclient_sup'.
 %%
-%% The instance server monitors the process that has a claim. If that
-%% process exits before it releases the claim, the server gives the claim to
-%% a new cleanup process. The cleanup process stops the parts of the
-%% instance that exist, and then the server removes the settings. Then the
-%% tag is free.
+%% The instance server monitors the process that has a claim. That process
+%% can exit before it releases the claim. A start that did not register
+%% settings owns no part of an instance, so its claim goes to the next
+%% request. For any other claim, the server gives the claim to a new cleanup
+%% process. The cleanup process stops the parts of the instance that exist,
+%% and then the server removes the settings. Then the tag is free.
 %%
 %% A start that raises an error after it starts the supervisor of the
 %% instance can leave a partly started instance. Later calls see that
