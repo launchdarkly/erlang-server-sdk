@@ -16,7 +16,17 @@ all() ->
         stop_during_a_start_stops_the_started_instance,
         start_for_a_restarting_tag_keeps_its_settings,
         testdata_tag_can_have_the_name_of_the_instance_server,
-        failed_request_raises_in_the_caller_and_the_server_continues
+        failed_request_raises_in_the_caller_and_the_server_continues,
+        store_code_runs_in_the_caller,
+        linked_process_of_a_store_does_not_stop_the_instance_server,
+        other_tag_starts_and_stops_while_a_store_init_waits,
+        start_during_a_start_returns_already_started,
+        stop_during_a_store_init_stops_the_started_instance,
+        start_during_a_stop_starts_after_the_stop,
+        caller_killed_during_a_start_leaves_a_free_tag,
+        caller_killed_during_a_stop_completes_the_stop,
+        killed_waiting_start_does_not_take_the_claim,
+        stop_all_skips_a_tag_whose_start_fails
     ].
 
 init_per_suite(Config) ->
@@ -51,6 +61,10 @@ gated_options() ->
         events_dispatcher => ldclient_event_dispatch_gated,
         events_flush_workers => 1
     }).
+
+%% Options for an instance whose feature store can wait for the test.
+store_options() ->
+    instance_options(#{feature_store => ldclient_storage_gated}).
 
 start_async(Tag, SdkKey, Options) ->
     async(fun() -> ldclient:start_instance(SdkKey, Tag, Options) end).
@@ -88,6 +102,67 @@ wait_until_waiting_for_reply(Pid, Retries) ->
             timer:sleep(5),
             wait_until_waiting_for_reply(Pid, Retries - 1)
     end.
+
+%% Wait for a message from the gated feature store. Returns the pid in the
+%% message.
+await_store(Message, Tag) ->
+    receive
+        {Message, Tag, Pid} -> Pid
+    after 5000 ->
+        ct:fail("The feature store of ~p did not send ~p", [Tag, Message])
+    end.
+
+%% Wait until a process has sent a call to a registered server, and the call
+%% waits in the message queue of that server.
+wait_until_call_queued(Server, {Pid, _Ref}) ->
+    wait_until_call_queued(Server, Pid, 1000).
+
+wait_until_call_queued(Server, Pid, 0) ->
+    ct:fail("~p has no call from ~p in its queue", [Server, Pid]);
+wait_until_call_queued(Server, Pid, Retries) ->
+    {messages, Messages} = process_info(whereis(Server), messages),
+    case [From || {'$gen_call', {From, _}, _} <- Messages, From =:= Pid] of
+        [_ | _] ->
+            ok;
+        [] ->
+            timer:sleep(5),
+            wait_until_call_queued(Server, Pid, Retries - 1)
+    end.
+
+%% Wait until N requests wait for the claim of a tag in the instance server.
+wait_until_claim_waits(Tag, N) ->
+    wait_until_claim_waits(Tag, N, 1000).
+
+wait_until_claim_waits(Tag, N, 0) ->
+    ct:fail("~p requests did not wait for the claim of ~p: ~p", [N, Tag, sys:get_state(ldclient_instance)]);
+wait_until_claim_waits(Tag, N, Retries) ->
+    #{tags := Tags} = sys:get_state(ldclient_instance),
+    Waiting =
+        case Tags of
+            #{Tag := #{waiting := Queue}} -> queue:len(Queue);
+            #{} -> 0
+        end,
+    case Waiting of
+        N ->
+            ok;
+        _ ->
+            timer:sleep(5),
+            wait_until_claim_waits(Tag, N, Retries - 1)
+    end.
+
+%% The tags that have a claim in the instance server.
+claimed_tags() ->
+    #{tags := Tags} = sys:get_state(ldclient_instance),
+    maps:keys(Tags).
+
+%% The tag has no claim, no settings and no instance supervisor.
+assert_free(Tag) ->
+    SupName = list_to_atom("ldclient_instance_" ++ atom_to_list(Tag)),
+    false = lists:member(Tag, claimed_tags()),
+    false = lists:member(Tag, ldclient_config:get_registered_tags()),
+    false = lists:keymember(SupName, 1, supervisor:which_children(ldclient_sup)),
+    undefined = whereis(SupName),
+    ok.
 
 %% Wait until ldclient_sup has restarted a child. ldclient_sup answers
 %% `which_children' only after it completes a restart attempt.
@@ -197,7 +272,7 @@ start_for_a_restarting_tag_keeps_its_settings(_) ->
         ok = sys:terminate(ldclient_instance_restarting_tag, simulated_crash),
         Init = await_dispatcher_init(Tag),
         Starter = start_async(Tag, "second-sdk-key", instance_options(#{})),
-        ok = wait_until_waiting_for_reply(whereis(ldclient_instance), 1000),
+        ok = wait_until_call_queued(ldclient_sup, Starter),
         Init ! {release, fail},
         {error, already_started, restarting} = await(Starter),
         "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
@@ -233,3 +308,226 @@ failed_request_raises_in_the_caller_and_the_server_continues(_) ->
     Server = whereis(ldclient_instance),
     ok = ldclient:start_instance("sdk-key", later_tag, instance_options(#{})),
     ok = ldclient:stop_instance(later_tag).
+
+%% The feature store of an instance starts and stops in the process that
+%% calls start and stop, and not in the instance server.
+store_code_runs_in_the_caller(_) ->
+    Tag = caller_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        {StarterPid, _} = Starter = start_async(Tag, "sdk-key", store_options()),
+        StarterPid = await_store(store_init, Tag),
+        StarterPid ! {release, ok},
+        ok = await(Starter),
+        ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+        {StopperPid, _} = Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        StopperPid = await_store(store_terminate, Tag),
+        StopperPid ! {release, ok},
+        ok = await(Stopper)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% The init of a feature store links the process that calls start to a new
+%% process. That process exits after the start, so the exit stops the caller
+%% of the start. The instance server keeps running. The test runs more
+%% rounds than the restarts that ldclient_sup allows. Thus a server that
+%% each exit stopped would stop the ldclient application.
+linked_process_of_a_store_does_not_stop_the_instance_server(_) ->
+    Tag = linked_tag,
+    Server = whereis(ldclient_instance),
+    lists:foreach(fun(_) -> ok = linked_store_round(Tag) end, lists:seq(1, 12)),
+    Server = whereis(ldclient_instance),
+    true = lists:keymember(ldclient, 1, application:which_applications()).
+
+linked_store_round(Tag) ->
+    Self = self(),
+    ok = ldclient_storage_gated:set_gate(Tag, link, Self),
+    {CallerPid, _} = Caller = async(fun() ->
+        Self ! {started, self(), ldclient:start_instance("sdk-key", Tag, store_options())},
+        receive never_sent -> ok end
+    end),
+    Linked = await_store(store_linked, Tag),
+    receive
+        {started, CallerPid, ok} -> ok
+    after 5000 ->
+        ct:fail("The start of ~p did not return", [Tag])
+    end,
+    Linked ! exit,
+    {crashed, linked_process_exit} = await(Caller),
+    ok = ldclient:stop_instance(Tag).
+
+%% A start waits in the init of its feature store. During that time, a start
+%% and a stop of another tag complete.
+other_tag_starts_and_stops_while_a_store_init_waits(_) ->
+    Tag = waiting_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        Starter = start_async(Tag, "waiting-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        ok = ldclient:start_instance("other-sdk-key", other_tag, instance_options(#{})),
+        "other-sdk-key" = ldclient_config:get_value(other_tag, sdk_key),
+        ok = ldclient:stop_instance(other_tag),
+        ok = assert_free(other_tag),
+        Init ! {release, ok},
+        ok = await(Starter),
+        "waiting-sdk-key" = ldclient_config:get_value(Tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start for a tag that another start has claimed waits for that start.
+%% That start succeeds, so the second start returns the instance and does
+%% not change its settings.
+start_during_a_start_returns_already_started(_) ->
+    Tag = twice_started_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        First = start_async(Tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        Second = start_async(Tag, "second-sdk-key", instance_options(#{offline => true})),
+        ok = wait_until_claim_waits(Tag, 1),
+        Init ! {release, ok},
+        ok = await(First),
+        {error, already_started, Pid} = await(Second),
+        Pid = whereis(ldclient_instance_twice_started_tag),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        false = ldclient:is_offline(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A stop for a tag that a start has claimed waits for the claim. The start
+%% waits outside ldclient_sup, in the init of its feature store. The start
+%% completes, and then the stop stops the instance.
+stop_during_a_store_init_stops_the_started_instance(_) ->
+    Tag = stopped_store_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        Starter = start_async(Tag, "sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        ok = wait_until_claim_waits(Tag, 1),
+        Init ! {release, ok},
+        ok = await(Starter),
+        ok = await(Stopper),
+        ok = assert_free(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start for a tag that a stop has claimed waits until the stop completes.
+%% Then it starts a new instance with its own settings.
+start_during_a_stop_starts_after_the_stop(_) ->
+    Tag = restarted_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, store_options()),
+    OldPid = whereis(ldclient_instance_restarted_tag),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+    try
+        Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        Terminate = await_store(store_terminate, Tag),
+        Starter = start_async(Tag, "second-sdk-key", instance_options(#{})),
+        ok = wait_until_claim_waits(Tag, 1),
+        Terminate ! {release, ok},
+        ok = await(Stopper),
+        ok = await(Starter),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        NewPid = whereis(ldclient_instance_restarted_tag),
+        true = is_pid(NewPid) andalso NewPid =/= OldPid
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% The process that calls start exits in the init of the feature store. The
+%% instance server gives the claim to a cleanup process. The cleanup process
+%% stops the parts of the instance that started, and the server removes the
+%% settings. The stop of stop_all waits for the claim, so it returns after
+%% the cleanup. The tag has no settings then, so stop_all does not stop it.
+%% A new start of the tag succeeds, so the cleanup also removed the process
+%% states of the instance.
+caller_killed_during_a_start_leaves_a_free_tag(_) ->
+    Tag = killed_start_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        {StarterPid, _} = Starter = start_async(Tag, "first-sdk-key", store_options()),
+        StarterPid = await_store(store_init, Tag),
+        true = is_pid(whereis(ldclient_instance_killed_start_tag)),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        exit(StarterPid, kill),
+        {crashed, killed} = await(Starter),
+        ok = ldclient:stop_all_instances(),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("second-sdk-key", Tag, store_options()),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        ok = ldclient:stop_instance(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% The process that calls stop exits in the terminate of the feature store.
+%% A cleanup process completes the stop, and the server removes the
+%% settings. Then the tag is free, and a new start succeeds.
+caller_killed_during_a_stop_completes_the_stop(_) ->
+    Tag = killed_stop_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, store_options()),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+    try
+        {StopperPid, _} = Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        StopperPid = await_store(store_terminate, Tag),
+        exit(StopperPid, kill),
+        {crashed, killed} = await(Stopper),
+        ok = ldclient:stop_all_instances(),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("second-sdk-key", Tag, store_options()),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        ok = ldclient:stop_instance(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start that waits for the claim exits before it gets the claim. The
+%% start does nothing, and the instance of the first start keeps running
+%% with its settings.
+killed_waiting_start_does_not_take_the_claim(_) ->
+    Tag = killed_waiting_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        First = start_async(Tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        {SecondPid, _} = Second = start_async(Tag, "second-sdk-key", instance_options(#{})),
+        ok = wait_until_claim_waits(Tag, 1),
+        exit(SecondPid, kill),
+        {crashed, killed} = await(Second),
+        Init ! {release, ok},
+        ok = await(First),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        true = is_pid(whereis(ldclient_instance_killed_waiting_tag)),
+        ok = ldclient:stop_instance(Tag),
+        ok = assert_free(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% stop_all reads the tags that have settings, and a start of one tag is in
+%% progress. The stop of that tag waits for the claim, and then the start
+%% fails and removes its settings. The tag has no settings when the stop
+%% gets the claim, so stop_all does not stop it. The test stops the default
+%% instance first. Its stop would wait for ldclient_sup, which runs the
+%% dispatcher init of the start.
+stop_all_skips_a_tag_whose_start_fails(_) ->
+    Tag = failing_tag,
+    ok = ldclient:stop_instance(default),
+    ok = ldclient_event_dispatch_gated:set_gate(Tag, self()),
+    try
+        Starter = start_async(Tag, "sdk-key", gated_options()),
+        Init = await_dispatcher_init(Tag),
+        [Tag] = ldclient_config:get_registered_tags(),
+        StopAll = async(fun() -> ldclient:stop_all_instances() end),
+        ok = wait_until_claim_waits(Tag, 1),
+        Init ! {release, fail},
+        {error, start_failed, _} = await(Starter),
+        ok = await(StopAll),
+        ok = assert_free(Tag)
+    after
+        ldclient_event_dispatch_gated:clear_gate(Tag)
+    end.

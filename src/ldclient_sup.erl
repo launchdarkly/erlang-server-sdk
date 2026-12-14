@@ -25,10 +25,11 @@ start_link() ->
 init([]) ->
     MaxRestart = 10,
     MaxTime = 3600,
-    %% The instance server starts and stops the client instances, which this
-    %% supervisor adds as children. It starts before the instances, so it
-    %% stops after them. Other children have atom ids, for example the
-    %% testdata tag, so the id of the server is a tuple.
+    %% Each start or stop of a client instance gets the claim of its tag
+    %% from the instance server. This supervisor adds the instances as
+    %% children. The server starts before the instances, so it stops after
+    %% them. Other children have atom ids, for example the testdata tag, so
+    %% the id of the server is a tuple.
     InstanceServer = #{
         id => {ldclient_instance, server},
         start => {ldclient_instance, start_link, []},
