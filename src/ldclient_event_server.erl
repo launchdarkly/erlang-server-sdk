@@ -173,6 +173,23 @@ start_link(Tag) ->
     {ok, State :: state()} | {ok, State :: state(), timeout() | hibernate} |
     {stop, Reason :: term()} | ignore.
 init([Tag]) ->
+    %% The reporter workers call `send/5' of the dispatcher. A dispatcher that
+    %% does not export it (for example one with only `send/4') would crash a
+    %% worker on every batch. Check it before any worker starts, and fail the
+    %% start of the instance instead.
+    Dispatcher = ldclient_config:get_value(Tag, events_dispatcher),
+    _ = code:ensure_loaded(Dispatcher),
+    case erlang:function_exported(Dispatcher, send, 5) of
+        true ->
+            init_pipeline(Tag);
+        false ->
+            ?LOG_ERROR("The events dispatcher ~p does not export send/5, so the instance ~p cannot start",
+                [Dispatcher, Tag], #{domain => [ldclient]}),
+            {stop, {invalid_events_dispatcher, Dispatcher, {missing_callback, {send, 5}}}}
+    end.
+
+-spec init_pipeline(Tag :: atom()) -> {ok, state()} | {stop, term()}.
+init_pipeline(Tag) ->
     FlushInterval = ldclient_config:get_value(Tag, events_flush_interval),
     Capacity = ldclient_config:get_value(Tag, events_capacity),
     InboxCapacity = ldclient_config:get_value(Tag, events_inbox_capacity),

@@ -30,7 +30,8 @@
 %% encoding that `Headers' give. The event pipeline chooses the encoding from
 %% the `compress_events' option. The dispatcher must send `Body' and `Headers'
 %% without changes. `PayloadId' identifies the batch. A retry of the batch has
-%% the same `Body', `Headers' and `PayloadId'.
+%% the same `Body', `Headers' and `PayloadId'. An instance does not start with
+%% a dispatcher that does not export `send/5'.
 -callback send(State :: any(), Body :: binary(), Headers :: payload_headers(), PayloadId :: uuid:uuid(),
                Uri :: string()) ->
     send_result().
