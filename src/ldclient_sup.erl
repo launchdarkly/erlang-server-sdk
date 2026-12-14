@@ -27,9 +27,10 @@ init([]) ->
     MaxTime = 3600,
     %% The instance server starts and stops the client instances, which this
     %% supervisor adds as children. It starts before the instances, so it
-    %% stops after them.
+    %% stops after them. Other children have atom ids, for example the
+    %% testdata tag, so the id of the server is a tuple.
     InstanceServer = #{
-        id => ldclient_instance,
+        id => {ldclient_instance, server},
         start => {ldclient_instance, start_link, []},
         restart => permanent,
         shutdown => 5000,

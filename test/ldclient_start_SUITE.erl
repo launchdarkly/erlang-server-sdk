@@ -14,6 +14,7 @@ all() ->
         concurrent_starts_for_different_tags_keep_both_settings,
         failed_start_keeps_the_settings_of_a_concurrent_start,
         stop_during_a_start_stops_the_started_instance,
+        testdata_tag_can_have_the_name_of_the_instance_server,
         failed_request_raises_in_the_caller_and_the_server_continues
     ].
 
@@ -167,6 +168,14 @@ stop_during_a_start_stops_the_started_instance(_) ->
     after
         ldclient_event_dispatch_gated:clear_gate(Tag)
     end.
+
+%% The testdata data source adds a child to ldclient_sup, and the child id is
+%% the testdata tag. A testdata tag with the name of the instance server does
+%% not collide with the child id of that server.
+testdata_tag_can_have_the_name_of_the_instance_server(_) ->
+    ok = ldclient:start_instance("sdk-key", collision_tag, instance_options(#{testdata_tag => ldclient_instance})),
+    true = is_pid(whereis(ldclient_instance_collision_tag)),
+    ok = ldclient:stop_instance(collision_tag).
 
 %% This test checks how the instance server handles a request that raises an
 %% error. A stop for a tag that never started is such a request. The error
