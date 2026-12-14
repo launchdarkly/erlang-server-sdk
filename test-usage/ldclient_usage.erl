@@ -22,7 +22,6 @@ init_with_all_options() ->
         feature_store => ldclient_storage_map,
         events_capacity => 10,
         events_flush_interval => 5000,
-        events_dispatcher => ldclient_event_dispatch_test,
         context_keys_capacity => 1,
         private_attributes => all,
         stream => false,

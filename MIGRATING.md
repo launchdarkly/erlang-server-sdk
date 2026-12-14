@@ -267,6 +267,10 @@ ldclient:start_instance("sdk-key", #{
 
 The option applies only to the instance that you start with it. For a named instance, pass the options to `ldclient:start_instance/3`.
 
+#### Removing the `events_dispatcher` option
+
+Version 4.0 removes the `events_dispatcher` option. The option was only for the tests of the SDK, and the documentation did not describe it. The SDK ignores the option and always sends events with its own HTTP client. If your application sets the option, remove it.
+
 ### Understanding the new telemetry events
 
 **Version 4.0 emits [telemetry](https://hexdocs.pm/telemetry/) events for flag evaluations and for the delivery of analytics events.** The SDK now depends on the `telemetry` library (`~> 1.0`), so your build gets it with the SDK.

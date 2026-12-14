@@ -16,8 +16,7 @@
     a_retry_sends_the_compressed_body_without_compressing_it_again/1,
     a_retry_sends_the_same_plain_body/1,
     a_redispatch_after_a_worker_exit_sends_the_same_bytes/1,
-    flush_size_is_the_json_size_before_compression/1,
-    a_dispatcher_without_send_5_fails_the_start/1
+    flush_size_is_the_json_size_before_compression/1
 ]).
 
 -define(TAG, compression).
@@ -33,16 +32,17 @@ all() ->
         a_retry_sends_the_compressed_body_without_compressing_it_again,
         a_retry_sends_the_same_plain_body,
         a_redispatch_after_a_worker_exit_sends_the_same_bytes,
-        flush_size_is_the_json_size_before_compression,
-        a_dispatcher_without_send_5_fails_the_start
+        flush_size_is_the_json_size_before_compression
     ].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(ldclient),
+    ok = ldclient_events_dispatcher_mock:install(#{?TAG => ldclient_event_dispatch_capture}),
     Config.
 
 end_per_suite(_) ->
-    ok = application:stop(ldclient).
+    ok = application:stop(ldclient),
+    ok = ldclient_events_dispatcher_mock:uninstall().
 
 %% The capture dispatcher sends each payload to the test case process.
 init_per_testcase(_, Config) ->
@@ -138,21 +138,6 @@ flush_size_is_the_json_size_before_compression(_) ->
         telemetry:detach(HandlerId)
     end.
 
-%% A dispatcher that has `send/4' and no `send/5' cannot send the batches
-%% that the pipeline encodes. The instance does not start with it. The error
-%% names the module and the missing function. The SDK does not call the
-%% dispatcher, and the settings of the instance are removed.
-a_dispatcher_without_send_5_fails_the_start(_) ->
-    {error, start_failed, Reason} = start_instance(#{events_dispatcher => ldclient_event_dispatch_send4}),
-    true = contains(Reason, {invalid_events_dispatcher, ldclient_event_dispatch_send4, {missing_callback, {send, 5}}}),
-    false = lists:member(?TAG, ldclient_config:get_registered_tags()),
-    true = lists:keymember(ldclient, 1, application:which_applications()),
-    receive
-        {send4_dispatcher_called, Function, ?TAG} -> ct:fail({dispatcher_called, Function})
-    after 0 ->
-        ok
-    end.
-
 %%====================================================================
 %% Helpers
 %%====================================================================
@@ -162,7 +147,6 @@ a_dispatcher_without_send_5_fails_the_start(_) ->
 start_instance(Options) ->
     ldclient:start_instance("", ?TAG, maps:merge(#{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_capture,
         polling_update_requestor => ldclient_update_requestor_test,
         events_flush_interval => 60000,
         events_flush_workers => 1
@@ -180,17 +164,6 @@ next_dispatch() ->
     after 5000 ->
         ct:fail("The dispatcher did not get a payload")
     end.
-
-%% Whether `Term' holds `Part' at any depth. A start failure reason is nested
-%% in the reasons of the supervisors that started the instance.
-contains(Part, Part) ->
-    true;
-contains(Term, Part) when is_tuple(Term) ->
-    contains(tuple_to_list(Term), Part);
-contains([Head | Tail], Part) ->
-    contains(Head, Part) orelse contains(Tail, Part);
-contains(_, _) ->
-    false.
 
 context_keys(Json) ->
     [Key || #{<<"kind">> := <<"identify">>, <<"context">> := #{<<"key">> := Key}} <- jsx:decode(Json, [return_maps])].

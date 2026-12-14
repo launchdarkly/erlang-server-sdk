@@ -3,7 +3,9 @@
 %% @private
 %% This is a behavior that event dispatchers must implement. It is used to send
 %% event batches to LaunchDarkly. The event pipeline encodes each batch. The
-%% dispatcher only delivers it.
+%% dispatcher only delivers it. The SDK always uses
+%% `ldclient_event_dispatch_httpc'. The dispatcher is not an option of the
+%% SDK. Only the tests of the SDK use other dispatchers.
 %% @end
 %%-------------------------------------------------------------------
 
@@ -30,8 +32,7 @@
 %% encoding that `Headers' give. The event pipeline chooses the encoding from
 %% the `compress_events' option. The dispatcher must send `Body' and `Headers'
 %% without changes. `PayloadId' identifies the batch. A retry of the batch has
-%% the same `Body', `Headers' and `PayloadId'. An instance does not start with
-%% a dispatcher that does not export `send/5'.
+%% the same `Body', `Headers' and `PayloadId'.
 -callback send(State :: any(), Body :: binary(), Headers :: payload_headers(), PayloadId :: uuid:uuid(),
                Uri :: string()) ->
     send_result().

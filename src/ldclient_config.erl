@@ -61,6 +61,9 @@
     events_capacity => pos_integer(),
     events_flush_interval => pos_integer(),
     events_dispatcher => atom(),
+    %% Internal, not an option: the module that implements the
+    %% `ldclient_event_dispatch' behaviour and delivers the event batches.
+    %% Always `ldclient_event_dispatch_httpc'.
     events_inbox_capacity => pos_integer(),
     %% Internal, not a public option: number of queued (not yet processed)
     %% casts at which callers shed every event, including feature requests.
@@ -131,7 +134,7 @@
 -define(DEFAULT_FEATURE_STORE, ldclient_storage_ets).
 -define(DEFAULT_EVENTS_CAPACITY, 10000).
 -define(DEFAULT_EVENTS_FLUSH_INTERVAL, 30000).
--define(DEFAULT_EVENTS_DISPATCHER, ldclient_event_dispatch_httpc).
+-define(EVENTS_DISPATCHER, ldclient_event_dispatch_httpc).
 -define(DEFAULT_EVENTS_FLUSH_WORKERS, 5).
 %% Upper bound for `events_flush_workers'.
 -define(MAX_EVENTS_FLUSH_WORKERS, 1024).
@@ -204,7 +207,6 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     FeatureStore = maps:get(feature_store, Options, ?DEFAULT_FEATURE_STORE),
     EventsCapacity = pos_integer_option(events_capacity, Options, ?DEFAULT_EVENTS_CAPACITY),
     EventsFlushInterval = interval_option(events_flush_interval, Options, ?DEFAULT_EVENTS_FLUSH_INTERVAL),
-    EventsDispatcher = maps:get(events_dispatcher, Options, ?DEFAULT_EVENTS_DISPATCHER),
     EventsInboxCapacity = pos_integer_option(events_inbox_capacity, Options, EventsCapacity),
     EventsFlushWorkers = bounded_integer_option(events_flush_workers, Options, ?DEFAULT_EVENTS_FLUSH_WORKERS, ?MAX_EVENTS_FLUSH_WORKERS),
     EventsRequestTimeout = interval_option(events_request_timeout, Options, ?DEFAULT_EVENTS_REQUEST_TIMEOUT),
@@ -257,7 +259,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
         feature_store => FeatureStore,
         events_capacity => EventsCapacity,
         events_flush_interval => EventsFlushInterval,
-        events_dispatcher => EventsDispatcher,
+        events_dispatcher => ?EVENTS_DISPATCHER,
         events_inbox_capacity => EventsInboxCapacity,
         events_request_timeout => EventsRequestTimeout,
         events_flush_workers => EventsFlushWorkers,

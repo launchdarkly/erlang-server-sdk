@@ -24,7 +24,8 @@
     app_info_options/1,
     compress_events_defaults_to_true/1,
     compress_events_can_be_turned_off/1,
-    compress_events_ignores_a_value_that_is_not_a_boolean/1
+    compress_events_ignores_a_value_that_is_not_a_boolean/1,
+    events_dispatcher_is_always_the_httpc_dispatcher/1
 ]).
 
 %%====================================================================
@@ -46,7 +47,8 @@ all() ->
         app_info_options,
         compress_events_defaults_to_true,
         compress_events_can_be_turned_off,
-        compress_events_ignores_a_value_that_is_not_a_boolean
+        compress_events_ignores_a_value_that_is_not_a_boolean,
+        events_dispatcher_is_always_the_httpc_dispatcher
     ].
 
 init_per_suite(Config) ->
@@ -213,3 +215,10 @@ compress_events_can_be_turned_off(_) ->
 compress_events_ignores_a_value_that_is_not_a_boolean(_) ->
     #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{compress_events => "false"}),
     #{compress_events := true} = ldclient_config:parse_options("sdk-key", #{compress_events => 0}).
+
+%% The events dispatcher is not an option. The settings always name the httpc
+%% dispatcher, also when the options contain an `events_dispatcher' key.
+events_dispatcher_is_always_the_httpc_dispatcher(_) ->
+    #{events_dispatcher := ldclient_event_dispatch_httpc} = ldclient_config:parse_options("sdk-key", #{}),
+    #{events_dispatcher := ldclient_event_dispatch_httpc} =
+        ldclient_config:parse_options("sdk-key", #{events_dispatcher => ldclient_event_dispatch_test}).
