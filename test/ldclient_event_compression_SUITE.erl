@@ -15,6 +15,7 @@
     events_are_not_compressed_when_compression_is_off/1,
     a_retry_sends_the_compressed_body_without_compressing_it_again/1,
     a_retry_sends_the_same_plain_body/1,
+    a_redispatch_after_a_worker_exit_sends_the_same_bytes/1,
     flush_size_is_the_json_size_before_compression/1,
     a_dispatcher_without_send_5_fails_the_start/1
 ]).
@@ -31,6 +32,7 @@ all() ->
         events_are_not_compressed_when_compression_is_off,
         a_retry_sends_the_compressed_body_without_compressing_it_again,
         a_retry_sends_the_same_plain_body,
+        a_redispatch_after_a_worker_exit_sends_the_same_bytes,
         flush_size_is_the_json_size_before_compression,
         a_dispatcher_without_send_5_fails_the_start
     ].
@@ -94,6 +96,19 @@ a_retry_sends_the_same_plain_body(_) ->
     {Body, [], _PayloadId} = First,
     [<<"user-1">>] = context_keys(Body),
     0 = GzipCalls.
+
+%% When a worker exits during a send, the event server gives the batch to
+%% another worker. That worker encodes and compresses the batch again. The
+%% request has the same body bytes, headers and payload ID as the first one.
+a_redispatch_after_a_worker_exit_sends_the_same_bytes(_) ->
+    ok = ldclient_event_dispatch_capture:crash_once(?TAG),
+    ok = start_instance(#{}),
+    ok = send_identify_events([<<"user-1">>]),
+    First = next_dispatch(),
+    Redispatch = next_dispatch(),
+    First = Redispatch,
+    {Body, [{"Content-Encoding", "gzip"}], _PayloadId} = First,
+    [<<"user-1">>] = context_keys(zlib:gunzip(Body)).
 
 %% The size measurement of the flush telemetry is the size of the JSON before
 %% compression, not the size of the body that the dispatcher sends.

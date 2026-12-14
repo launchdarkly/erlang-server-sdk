@@ -379,9 +379,11 @@ combine_events(OutputEvents, OutputSummaryEvent) -> [OutputSummaryEvent|OutputEv
 
 -spec do_send(pid(), list(), uuid:uuid(), 0 | 1, integer(), state()) -> state().
 do_send(Owner, OutputEvents, PayloadId, Attempt, StartTime, #{tag := Tag} = State) ->
-    %% Encode and compress once. The retry resends the same bytes, so an
-    %% unencodable event is dropped and reported exactly once, and the counts
-    %% reported below describe what is actually sent.
+    %% Encode and compress the batch once in this worker. The retry resends
+    %% the same bytes, so this worker drops and reports an unencodable event
+    %% only once, and the counts that it reports describe what it sends. If
+    %% this worker exits during the send, the event server gives the batch to
+    %% another worker. That worker encodes the batch again, to the same bytes.
     case encode(OutputEvents, Tag) of
         {ok, JsonEvents, Count} ->
             attempt(Owner, payload(JsonEvents, Count, State), PayloadId, Attempt, StartTime, undefined, State);

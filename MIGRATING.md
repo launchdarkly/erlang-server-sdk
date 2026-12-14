@@ -241,7 +241,7 @@ A compressed payload is much smaller than the JSON, so the SDK uses less network
 
 #### Why this is a major version
 
-Relay Proxy versions before 8.9 cannot accept compressed events. If your application sends events through one of these versions, the events do not reach LaunchDarkly. Because the new default can stop event delivery for some applications, the change is in a major version.
+Relay Proxy versions before 8.9 cannot accept compressed events. If your application sends events through one of these versions, the events do not reach LaunchDarkly. These versions answer with success before they read the payload, so the SDK reports the events as delivered while they are lost. Because the new default can stop event delivery for some applications, the change is in a major version.
 
 #### Using the Relay Proxy
 
