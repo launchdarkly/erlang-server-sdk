@@ -14,7 +14,8 @@
     format_status_poll_server_redacts_sdk_key/1,
     format_status_event_process_server_redacts_sdk_key/1,
     event_dispatch_httpc_error_does_not_log_sdk_key/1,
-    streaming_connection_error_does_not_log_sdk_key/1
+    streaming_connection_error_does_not_log_sdk_key/1,
+    failed_start_call_does_not_log_the_settings/1
 ]).
 
 %% logger handler callback
@@ -29,7 +30,8 @@ all() ->
         format_status_poll_server_redacts_sdk_key,
         format_status_event_process_server_redacts_sdk_key,
         event_dispatch_httpc_error_does_not_log_sdk_key,
-        streaming_connection_error_does_not_log_sdk_key
+        streaming_connection_error_does_not_log_sdk_key,
+        failed_start_call_does_not_log_the_settings
     ].
 
 init_per_suite(Config) ->
@@ -169,9 +171,45 @@ streaming_connection_error_does_not_log_sdk_key(_) ->
         true = is_list(SafeError)
     end, ErrorScenarios).
 
+%% A start sends the settings to the instance server. When that call fails,
+%% for example because the ldclient application is not running, the exit
+%% reason names the tag, not the settings. The settings hold the SDK key
+%% and the Redis password. The test catches one exit. A second exit ends a
+%% proc_lib process, which writes a crash report.
+failed_start_call_does_not_log_the_settings(_) ->
+    SdkKey = "sdk-start-key-2468",
+    RedisPassword = "redis-pass-1357",
+    Options = #{redis_password => RedisPassword},
+    ok = application:stop(ldclient),
+    try
+        {'EXIT', Reason} = (catch ldclient:start_instance(SdkKey, start_tag, Options)),
+        {noproc, {ldclient_instance, {start, start_tag}}} = Reason,
+        flush_messages(),
+        {Pid, Ref} = proc_lib:spawn_opt(fun() -> ldclient:start_instance(SdkKey, start_tag, Options) end, [monitor]),
+        receive
+            {'DOWN', Ref, process, Pid, Exit} ->
+                {noproc, {ldclient_instance, {start, start_tag}}} = Exit
+        after 5000 ->
+            ct:fail("The process that starts the instance did not exit")
+        end,
+        Logs = collect_logs(),
+        true = lists:any(fun(Log) -> string:find(Log, "start_tag") =/= nomatch end, Logs),
+        [] = [Log || Log <- Logs, string:find(Log, SdkKey) =/= nomatch orelse string:find(Log, RedisPassword) =/= nomatch]
+    after
+        {ok, _} = application:ensure_all_started(ldclient)
+    end.
+
 %%====================================================================
 %% Helper functions
 %%====================================================================
+
+%% Get the text of the log events that the handler sent to this process.
+collect_logs() ->
+    receive
+        {log, _Level, Text} -> [lists:flatten(Text) | collect_logs()]
+    after 500 ->
+        []
+    end.
 
 flush_messages() ->
     receive

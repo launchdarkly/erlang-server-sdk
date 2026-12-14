@@ -167,13 +167,29 @@ handle_cast(_Request, State) ->
 %% The call has no timeout because the request waits for supervisors, and
 %% supervisor calls have no timeout. An exception in the request occurs
 %% again in the caller.
+%%
+%% When the call itself fails, for example because the ldclient application
+%% is not running, `gen_server:call/3' exits with the request in its reason.
+%% The request of a start holds the settings, which hold the SDK key and the
+%% Redis password. So the caller exits with a reason that names only the
+%% request and the tag.
 %% @end
 -spec call(Request :: request()) -> term().
 call(Request) ->
-    case gen_server:call(?MODULE, Request, infinity) of
-        {ok, Result} -> Result;
-        {exception, Class, Reason, Stacktrace} -> erlang:raise(Class, Reason, Stacktrace)
+    try gen_server:call(?MODULE, Request, infinity) of
+        {ok, Result} ->
+            Result;
+        {exception, Class, Reason, Stacktrace} ->
+            erlang:raise(Class, Reason, Stacktrace)
+    catch
+        exit:{Reason, {gen_server, call, _}} ->
+            exit({Reason, {?MODULE, request_name(Request)}})
     end.
+
+-spec request_name(Request :: request()) -> {start | stop, Tag :: atom()} | stop_all.
+request_name({start, Tag, _Settings}) -> {start, Tag};
+request_name({stop, Tag}) -> {stop, Tag};
+request_name(stop_all) -> stop_all.
 
 -spec handle_request(Request :: request()) -> term().
 handle_request({start, Tag, Settings}) ->
