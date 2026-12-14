@@ -125,6 +125,13 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% restarts. In both cases, the instance keeps the options that it started
 %% with. Returns `{error, start_failed, Reason}' when the instance cannot
 %% start. In that case no part of the instance stays running.
+%%
+%% The SDK runs the starts and stops of all instances one at a time. Do not
+%% call `start_instance' or `stop_instance' from code that the SDK runs while
+%% it starts or stops an instance, such as a custom feature store, update
+%% requestor, data source or event dispatcher. Such a call fails, or it waits
+%% for the start or stop that runs it and never returns. Then all later
+%% starts and stops wait too.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.
@@ -149,6 +156,9 @@ stop_instance() ->
 %% @doc Stop client with the custom name
 %%
 %% This is useful if a client instance was started with a custom name.
+%%
+%% Do not call this function from code that the SDK runs while it starts or
+%% stops an instance. See {@link start_instance/3}.
 %% @end
 -spec stop_instance(Tag :: atom()) -> ok | {error, not_found, term()}.
 stop_instance(Tag) when is_atom(Tag) ->

@@ -3,8 +3,10 @@
 %%
 %% After `set_gate(Tag, Pid)', the next `init/2' for `Tag' sends
 %% `{dispatcher_init, Tag, InitPid}' to `Pid'. It then waits for
-%% `{release, ok}' or `{release, fail}'. Each gate holds one `init/2' only.
-%% Other calls behave like `ldclient_event_dispatch_test'.
+%% `{release, ok}' or `{release, fail}'. If no release comes in 10 seconds,
+%% `init/2' fails, so a test that fails before the release does not hold the
+%% start of the instance. Each gate holds one `init/2' only. Other calls
+%% behave like `ldclient_event_dispatch_test'.
 %% @private
 %% @end
 %%-------------------------------------------------------------------
@@ -36,6 +38,8 @@ init(Tag, SdkKey) ->
             receive
                 {release, ok} -> ldclient_event_dispatch_test:init(Tag, SdkKey);
                 {release, fail} -> error(dispatcher_init_failed)
+            after 10000 ->
+                error(dispatcher_init_not_released)
             end
     end.
 

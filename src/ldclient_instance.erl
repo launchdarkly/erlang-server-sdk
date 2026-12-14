@@ -2,9 +2,18 @@
 %% @doc `ldclient_instance' module
 %%
 %% Starts and stops client instances. One registered process runs all
-%% starts and stops, one at a time. Thus a start or a stop cannot see an
-%% instance that another call has only partly started or stopped. Also, only
-%% this process writes the settings of the instances.
+%% starts and stops, one at a time. Thus two calls never run at the same
+%% time, and a call cannot see an instance that another call is still
+%% starting or stopping. A start that raises an error after it starts the
+%% supervisor of the instance can leave a partly started instance, and later
+%% calls see that instance. Also, only this process writes the settings of
+%% the instances.
+%%
+%% SDK extension code must not call start or stop while this process runs a
+%% start or a stop. Examples of this code are a custom feature store, update
+%% requestor, data source or event dispatcher. Such a call fails, or it waits
+%% for the request that runs it and never returns. Then all later starts and
+%% stops wait too.
 %% @private
 %% @end
 %%-------------------------------------------------------------------

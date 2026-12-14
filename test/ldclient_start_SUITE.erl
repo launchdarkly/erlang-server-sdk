@@ -14,6 +14,7 @@ all() ->
         concurrent_starts_for_different_tags_keep_both_settings,
         failed_start_keeps_the_settings_of_a_concurrent_start,
         stop_during_a_start_stops_the_started_instance,
+        start_for_a_restarting_tag_keeps_its_settings,
         testdata_tag_can_have_the_name_of_the_instance_server,
         failed_request_raises_in_the_caller_and_the_server_continues
     ].
@@ -86,6 +87,19 @@ wait_until_waiting_for_reply(Pid, Retries) ->
         _ ->
             timer:sleep(5),
             wait_until_waiting_for_reply(Pid, Retries - 1)
+    end.
+
+%% Wait until ldclient_sup has restarted a child. ldclient_sup answers
+%% `which_children' only after it completes a restart attempt.
+wait_until_restarted(Id, 0) ->
+    ct:fail("ldclient_sup did not restart ~p", [Id]);
+wait_until_restarted(Id, Retries) ->
+    case lists:keyfind(Id, 1, supervisor:which_children(ldclient_sup)) of
+        {Id, Pid, _, _} when is_pid(Pid) ->
+            ok;
+        _ ->
+            timer:sleep(5),
+            wait_until_restarted(Id, Retries - 1)
     end.
 
 %%====================================================================
@@ -164,6 +178,30 @@ stop_during_a_start_stops_the_started_instance(_) ->
         false = lists:member(Tag, ldclient_config:get_registered_tags()),
         undefined = whereis(ldclient_instance_stopped_tag),
         ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
+        ok = ldclient:stop_instance(Tag)
+    after
+        ldclient_event_dispatch_gated:clear_gate(Tag)
+    end.
+
+%% A start for a tag whose instance supervisor is between restart attempts
+%% returns `restarting', and does not change the settings of that instance.
+%% The test makes the restart of the supervisor wait in the dispatcher init.
+%% The start asks ldclient_sup for its children while ldclient_sup waits.
+%% Then the restart fails. ldclient_sup answers the start before it tries the
+%% restart again, because the next attempt is a message after the request.
+start_for_a_restarting_tag_keeps_its_settings(_) ->
+    Tag = restarting_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, gated_options()),
+    ok = ldclient_event_dispatch_gated:set_gate(Tag, self()),
+    try
+        ok = sys:terminate(ldclient_instance_restarting_tag, simulated_crash),
+        Init = await_dispatcher_init(Tag),
+        Starter = start_async(Tag, "second-sdk-key", instance_options(#{})),
+        ok = wait_until_waiting_for_reply(whereis(ldclient_instance), 1000),
+        Init ! {release, fail},
+        {error, already_started, restarting} = await(Starter),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        ok = wait_until_restarted(ldclient_instance_restarting_tag, 1000),
         ok = ldclient:stop_instance(Tag)
     after
         ldclient_event_dispatch_gated:clear_gate(Tag)

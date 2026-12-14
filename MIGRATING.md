@@ -237,7 +237,7 @@ end
 
 **In 4.0, a `start_instance` call for a tag that is already in use does not change the instance with that tag.** The call returns an `already_started` error, and the instance keeps the options that it started with.
 
-In 3.x, the call returned the same error, but first it replaced the settings of the running instance with the new options. The instance then used a mix of its old and new options. Evaluations used the new `feature_store` option immediately, and `ldclient:is_offline/1` and `ldclient:initialized/1` used the new `offline` option. Each SDK process of the instance used the new options, such as the SDK key, after it restarted.
+In 3.x, a call for a running tag returned the same error, but first it replaced the settings of the running instance with the new options. The instance then used a mix of its old and new options. Evaluations used the new `feature_store` option immediately, and `ldclient:is_offline/1` and `ldclient:initialized/1` used the new `offline` option. Each SDK process of the instance used the new options, such as the SDK key, after it restarted. A call for a tag whose instance was restarting also replaced the settings, and then it raised a `case_clause` error.
 
 In 4.0, the SDK runs calls to `start_instance` and `stop_instance` one at a time, for all tags. A start that takes a long time delays the other calls until it completes.
 
@@ -254,6 +254,8 @@ ok = ldclient:start_instance(SdkKey, Tag, NewOptions).
 :ok = :ldclient.stop_instance(tag)
 :ok = :ldclient.start_instance(sdk_key, tag, new_options)
 ```
+
+Between the two calls, no instance has the tag. During that time, evaluations for the tag return the default value, and `ldclient:is_offline/1` and `ldclient:initialized/1` raise an error.
 
 ### Understanding the new telemetry events
 
