@@ -250,8 +250,10 @@ The change can break an application that passes users to the SDK. After you upgr
 In 4.0, the SDK handles a map without a `kind` as it handles every other invalid context:
 
 * `ldclient:variation/3,4` returns the default value. `ldclient:variation_detail/3,4` returns the default value with the reason `{error, user_not_specified}`. The SDK logs a warning that says why the context is invalid, and sends no analytics events for the evaluation.
-* `ldclient:all_flags_state/1,2,3` returns `null` for each flag, and the SDK logs one warning for each flag. The state that `ldclient:all_flags_state/3` returns still has `<<"$valid">> => true`.
+* `ldclient:all_flags_state/1,2,3` evaluates no flags. The SDK logs one warning that says why the context is invalid. `ldclient:all_flags_state/1,2` return `#{flag_values => #{}}`. `ldclient:all_flags_state/3` returns `#{<<"$valid">> => false, <<"$flagsState">> => #{}}`, the state that it also returns when the client is offline or not initialized.
 * `ldclient:identify/1,2`, `ldclient:track/3,4` and `ldclient:track_metric/4,5` log a warning that says why the context is invalid, and send no event.
+
+The change to `all_flags_state` applies to every invalid context. In 3.x, for an invalid context, `all_flags_state` evaluated each flag. It returned `null` for each flag, the state from `ldclient:all_flags_state/3` had `<<"$valid">> => true`, and the SDK logged one warning for each flag.
 
 The SDK does not convert the map. For example, `#{key => <<"user-key-123abc">>}` does not become a `user` context.
 

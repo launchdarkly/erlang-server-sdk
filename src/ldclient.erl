@@ -241,6 +241,7 @@ variation_detail(FlagKey, Context, DefaultValue, Tag) when is_binary(FlagKey), i
 %%
 %% Evaluates all existing flags, but does not create any events as a side
 %% effect of the evaluation. It returns a map of flag keys to evaluated values.
+%% For a context that is not valid, it returns no flag values and logs a warning.
 %% @end
 -spec all_flags_state(Context :: ldclient_context:context()) -> ldclient_eval:feature_flags_state().
 all_flags_state(Context) ->
@@ -250,6 +251,7 @@ all_flags_state(Context) ->
 %%
 %% Evaluates all existing flags, but does not create any events as a side
 %% effect of the evaluation. It returns a map of flag keys to evaluated values.
+%% For a context that is not valid, it returns no flag values and logs a warning.
 %% @end
 -spec all_flags_state(Context :: ldclient_context:context(), Tag :: atom()) -> ldclient_eval:feature_flags_state().
 all_flags_state(Context, Tag) ->
@@ -260,6 +262,9 @@ all_flags_state(Context, Tag) ->
 %% This includes the flag values, and also metadata that can be used on the front end.
 %% The most common use case for this method is to bootstrap a set of client-side feature flags from a
 %% back-end service.
+%%
+%% For a context that is not valid, the state has `<<"$valid">> => false' and no flags, and the SDK logs a
+%% warning.
 %%
 %% If you are not using this to boostrap a client, then you likely want all_flags_state/1 or all_flags_state/2.
 %% @end

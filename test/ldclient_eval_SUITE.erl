@@ -78,7 +78,7 @@
     invalid_context_does_not_crash_the_event_server/1,
     exception_with_invalid_context_sends_no_event/1,
     map_without_kind_is_an_invalid_context/1,
-    all_flags_state_with_map_without_kind_has_no_values/1
+    all_flags_state_with_invalid_context_is_invalid/1
 ]).
 
 %%====================================================================
@@ -154,7 +154,7 @@ all() ->
         invalid_context_does_not_crash_the_event_server,
         exception_with_invalid_context_sends_no_event,
         map_without_kind_is_an_invalid_context,
-        all_flags_state_with_map_without_kind_has_no_values
+        all_flags_state_with_invalid_context_is_invalid
     ].
 
 init_per_suite(Config) ->
@@ -205,6 +205,14 @@ maps_without_kind() ->
         #{key => <<"no-kind">>, name => <<"Tester">>, first_name => <<"Tester">>, country => <<"gb">>},
         #{key => <<"no-kind">>, custom => #{<<"kind">> => <<"org">>, <<"key">> => <<"other-key">>}},
         #{<<"key">> => <<"no-kind">>, <<"anonymous">> => true}
+    ].
+
+%% Contexts that are not valid for different reasons.
+invalid_contexts() ->
+    maps_without_kind() ++ [
+        #{kind => <<"user">>, key => <<>>},
+        #{kind => <<"bad$kind">>, key => <<"no-kind">>},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<"no-kind">>}, <<"org">> => #{key => <<>>}}
     ].
 
 %% The flag values in an all flags state. The keys that start with $ hold metadata.
@@ -1424,18 +1432,27 @@ map_without_kind_is_an_invalid_context(_) ->
         {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Map, "foo")
     end, maps_without_kind()).
 
-all_flags_state_with_map_without_kind_has_no_values(_) ->
+%% For an invalid context, all_flags_state evaluates no flags. The state from
+%% all_flags_state/3 is not valid and has no flags. all_flags_state/1,2
+%% return no flag values.
+all_flags_state_with_invalid_context_is_invalid(_) ->
     %% A valid context with the same key gets flag values.
-    #{flag_values := ValidValues} = ldclient:all_flags_state(ldclient_context:new(<<"no-kind">>)),
+    ValidContext = ldclient_context:new(<<"no-kind">>),
+    #{flag_values := ValidValues} = ldclient:all_flags_state(ValidContext),
     true = lists:any(fun(Value) -> Value =/= null end, maps:values(ValidValues)),
-    ValidState = ldclient:all_flags_state(ldclient_context:new(<<"no-kind">>), #{with_reasons => true}, default),
+    #{<<"$valid">> := true} = ValidState =
+        ldclient:all_flags_state(ValidContext, #{with_reasons => true}, default),
     true = lists:any(fun(Value) -> Value =/= null end, maps:values(flag_values(ValidState))),
-    lists:foreach(fun(Map) ->
-        #{flag_values := Values} = ldclient:all_flags_state(Map),
-        [] = [Value || Value <- maps:values(Values), Value =/= null],
-        State = ldclient:all_flags_state(Map, #{with_reasons => true}, default),
-        [] = [Value || Value <- maps:values(flag_values(State)), Value =/= null],
-        FlagsState = maps:get(<<"$flagsState">>, State, #{}),
-        [] = [Reason || #{<<"reason">> := Reason} <- maps:values(FlagsState),
-            Reason =/= #{kind => <<"ERROR">>, errorKind => <<"USER_NOT_SPECIFIED">>}]
-    end, maps_without_kind()).
+    InvalidState = #{<<"$valid">> => false, <<"$flagsState">> => #{}},
+    NoFlagValues = #{flag_values => #{}},
+    lists:foreach(fun(Context) ->
+        {InvalidState, Context} =
+            {ldclient_eval:all_flags_state(Context, #{with_reasons => false}, default), Context},
+        {InvalidState, Context} =
+            {ldclient:all_flags_state(Context, #{with_reasons => true}, default), Context},
+        {InvalidState, Context} =
+            {ldclient:all_flags_state(Context, #{with_reasons => false, client_side_only => true}, default), Context},
+        {NoFlagValues, Context} = {ldclient_eval:all_flags_eval(Context, default), Context},
+        {NoFlagValues, Context} = {ldclient:all_flags_state(Context), Context},
+        {NoFlagValues, Context} = {ldclient:all_flags_state(Context, default), Context}
+    end, invalid_contexts()).
