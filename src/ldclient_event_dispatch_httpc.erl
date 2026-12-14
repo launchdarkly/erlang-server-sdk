@@ -60,7 +60,9 @@ stop(Tag) ->
 %% @doc Send events to LaunchDarkly event server
 %%
 %% The request has the body and the payload headers that the event pipeline
-%% gives, without changes.
+%% gives, without changes. The payload headers come after the other headers.
+%% httpc sends the last value of a header such as `Content-Encoding', so a
+%% custom header with the same name cannot replace a payload header.
 %% @end
 -spec send(State :: state(), Body :: binary(), PayloadHeaders :: ldclient_event_dispatch:payload_headers(),
            PayloadId :: uuid:uuid(), Uri :: string()) ->
@@ -69,7 +71,7 @@ send(State, Body, PayloadHeaders, PayloadId, Uri) ->
     #{headers := BaseHeaders, http_options := HttpOptions} = State,
     Headers = [
         {"X-LaunchDarkly-Payload-ID", uuid:uuid_to_string(PayloadId)} |
-        PayloadHeaders ++ BaseHeaders
+        BaseHeaders ++ PayloadHeaders
     ],
     Profile = maps:get(profile, State, default),
     Request = httpc:request(post, {Uri, Headers, "application/json", Body}, HttpOptions, [], Profile),

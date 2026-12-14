@@ -28,6 +28,7 @@
     stalled_connections_are_released_after_the_request_timeout/1,
     stalled_tls_connections_are_released_after_the_request_timeout/1,
     send_puts_the_given_body_and_headers_on_the_request/1,
+    a_custom_header_does_not_replace_a_payload_header/1,
     send_does_not_compress_the_body/1,
     retry_sends_the_same_compressed_body/1,
     retry_sends_the_same_uncompressed_body/1
@@ -52,6 +53,7 @@ all() ->
         stalled_connections_are_released_after_the_request_timeout,
         stalled_tls_connections_are_released_after_the_request_timeout,
         send_puts_the_given_body_and_headers_on_the_request,
+        a_custom_header_does_not_replace_a_payload_header,
         send_does_not_compress_the_body,
         retry_sends_the_same_compressed_body,
         retry_sends_the_same_uncompressed_body
@@ -435,6 +437,22 @@ send_puts_the_given_body_and_headers_on_the_request(_) ->
     PayloadIdString = bookish_spork_request:header(Request, "x-launchdarkly-payload-id"),
     "sdk-key" = bookish_spork_request:header(Request, "authorization"),
     "String" = bookish_spork_request:header(Request, "basic-string-header").
+
+%% A payload header describes the body, so a custom header with the same name
+%% must not replace it. httpc compares header names without case and sends
+%% only the last `Content-Encoding' that it gets.
+a_custom_header_does_not_replace_a_payload_header(_) ->
+    Settings = ldclient_config:parse_options("sdk-key", #{
+        http_options => #{custom_headers => [{"content-encoding", "identity"}]}
+    }),
+    ok = ldclient_config:register(custom_content_encoding, Settings),
+    State = ldclient_event_dispatch_httpc:init(custom_content_encoding, "sdk-key"),
+    Body = zlib:gzip(?EVENTS_JSON),
+    bookish_spork:stub_request([202, #{}, <<>>]),
+    {ok, _} = ldclient_event_dispatch_httpc:send(State, Body, [{"Content-Encoding", "gzip"}], uuid:get_v4(), ?MOCK_URI ++ "/bulk"),
+    {ok, Request} = bookish_spork:capture_request(),
+    "gzip" = bookish_spork_request:header(Request, "content-encoding"),
+    Body = bookish_spork_request:body(Request).
 
 %% The `compress_events' option is true by default, but the dispatcher does not
 %% read it. It sends a plain body as plain JSON.
