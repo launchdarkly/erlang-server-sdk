@@ -166,7 +166,8 @@ handle_cast(_Request, State) ->
 %%
 %% The call has no timeout because the request waits for supervisors, and
 %% supervisor calls have no timeout. An exception in the request occurs
-%% again in the caller.
+%% again in the caller. Its stack trace has the frames of the request,
+%% followed by the frames of the caller.
 %%
 %% When the call itself fails, for example because the ldclient application
 %% is not running, `gen_server:call/3' exits with the request in its reason.
@@ -180,11 +181,22 @@ call(Request) ->
         {ok, Result} ->
             Result;
         {exception, Class, Reason, Stacktrace} ->
-            erlang:raise(Class, Reason, Stacktrace)
+            {current_stacktrace, CallerStacktrace} = process_info(self(), current_stacktrace),
+            erlang:raise(Class, Reason, request_frames(Stacktrace) ++ CallerStacktrace)
     catch
         exit:{Reason, {gen_server, call, _}} ->
             exit({Reason, {?MODULE, request_name(Request)}})
     end.
+
+%% The frames of a request, without the frames of the server loop below
+%% `handle_call/3'. The stack trace of an exception has a limited depth, so
+%% the frames of the caller would not fit after the frames of the loop.
+-spec request_frames(Stacktrace :: erlang:stacktrace()) -> erlang:stacktrace().
+request_frames(Stacktrace) ->
+    {Request, Loop} = lists:splitwith(fun({Module, Function, _, _}) ->
+        {Module, Function} =/= {?MODULE, handle_call}
+    end, Stacktrace),
+    Request ++ lists:sublist(Loop, 1).
 
 -spec request_name(Request :: request()) -> {start | stop, Tag :: atom()} | stop_all.
 request_name({start, Tag, _Settings}) -> {start, Tag};

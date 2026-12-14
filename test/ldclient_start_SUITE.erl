@@ -14,7 +14,7 @@ all() ->
         concurrent_starts_for_different_tags_keep_both_settings,
         failed_start_keeps_the_settings_of_a_concurrent_start,
         stop_during_a_start_stops_the_started_instance,
-        failed_stop_raises_in_the_caller
+        failed_request_raises_in_the_caller_and_the_server_continues
     ].
 
 init_per_suite(Config) ->
@@ -168,12 +168,21 @@ stop_during_a_start_stops_the_started_instance(_) ->
         ldclient_event_dispatch_gated:clear_gate(Tag)
     end.
 
-%% A stop that fails raises its error in the caller. The process that runs
-%% starts and stops continues, and later starts and stops work.
-failed_stop_raises_in_the_caller(_) ->
+%% This test checks how the instance server handles a request that raises an
+%% error. A stop for a tag that never started is such a request. The error
+%% occurs again in the caller, and its stack trace has the frames of the
+%% caller. The instance server continues, so later starts and stops work.
+failed_request_raises_in_the_caller_and_the_server_continues(_) ->
     Server = whereis(ldclient_instance),
     true = is_pid(Server),
-    {'EXIT', _} = (catch ldclient:stop_instance(never_started_tag)),
+    Stacktrace =
+        try ldclient:stop_instance(never_started_tag) of
+            Result -> ct:fail("The stop returned ~p", [Result])
+        catch
+            _:_:S -> S
+        end,
+    true = lists:member({?MODULE, failed_request_raises_in_the_caller_and_the_server_continues},
+        [{M, F} || {M, F, _, _} <- Stacktrace]),
     Server = whereis(ldclient_instance),
     ok = ldclient:start_instance("sdk-key", later_tag, instance_options(#{})),
     ok = ldclient:stop_instance(later_tag).
