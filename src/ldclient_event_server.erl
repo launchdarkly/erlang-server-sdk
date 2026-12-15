@@ -159,9 +159,9 @@ cast_event(Tag, Event, Options) ->
 %% The request is a cast, so this call never blocks the caller. The request
 %% goes through the same admission as an event. When the queued casts reach the
 %% inbox bound, the request is discarded and the next scheduled flush sends the
-%% events, as in the Go and Java SDKs. A discarded request is not counted as a
-%% shed event. A cast from a caller arrives after the events that the same
-%% caller added before, so the flush includes those events.
+%% events. A discarded request is not counted as a shed event. A cast from a
+%% caller arrives after the events that the same caller added before, so the
+%% flush includes those events.
 %% @end
 -spec flush(Tag :: atom()) -> ok.
 flush(Tag) when is_atom(Tag) ->
