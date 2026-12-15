@@ -14,7 +14,14 @@
 %% LinkedPid}' to `Pid' and does not wait. The linked process exits with the
 %% reason `linked_process_exit' when it receives `exit'.
 %%
-%% Each gate holds one call only. All other calls go to
+%% After `set_gate(Tag, terminate_link, Pid)', each `terminate/1' for `Tag'
+%% sends `{store_terminate_linked, Tag, CallerPid}' to `Pid'. Then it links
+%% the calling process to a new process that exits at once with the reason
+%% `linked_process_exit', and waits for that exit. Thus a caller that does
+%% not trap exits stops in `terminate/1'. This gate holds all calls until
+%% `clear_gates(Tag)'.
+%%
+%% Each other gate holds one call only. All other calls go to
 %% `ldclient_storage_map'.
 %% @private
 %% @end
@@ -27,7 +34,7 @@
 -export([init/3, create/2, empty/2, get/3, all/2, upsert/3, upsert_clean/3, delete/3, terminate/1]).
 -export([set_gate/3, clear_gates/1]).
 
--type gate() :: init | terminate | link.
+-type gate() :: init | terminate | link | terminate_link.
 
 -spec set_gate(Tag :: atom(), Gate :: gate(), Pid :: pid()) -> ok.
 set_gate(Tag, Gate, Pid) when is_atom(Tag), is_pid(Pid) ->
@@ -60,6 +67,7 @@ delete(Tag, Bucket, Key) -> ldclient_storage_map:delete(Tag, Bucket, Key).
 %% The store call that a gate holds.
 -spec gate_call(Gate :: gate()) -> init | terminate.
 gate_call(link) -> init;
+gate_call(terminate_link) -> terminate;
 gate_call(Gate) -> Gate.
 
 -spec pass_gate(Tag :: atom(), Call :: init | terminate) -> ok.
@@ -73,6 +81,12 @@ pass_gate(Tag, Call) ->
             Linked = spawn_link(fun() -> receive exit -> exit(linked_process_exit) end end),
             Pid ! {store_linked, Tag, Linked},
             ok;
+        {terminate_link, Pid} ->
+            Pid ! {store_terminate_linked, Tag, self()},
+            Linked = spawn_link(fun() -> exit(linked_process_exit) end),
+            receive
+                {'EXIT', Linked, linked_process_exit} -> ok
+            end;
         {Call, Pid} ->
             _ = persistent_term:erase(Key),
             Pid ! {message(Call), Tag, self()},

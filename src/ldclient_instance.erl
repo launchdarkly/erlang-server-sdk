@@ -35,7 +35,8 @@
 %% and then the server removes the settings. Then the tag is free. The
 %% cleanup process calls `terminate' of the feature store also when `init'
 %% of the store did not run or did not complete. The cleanup process ignores
-%% errors from `terminate'.
+%% errors from `terminate'. It traps exits, so the exit of a process that
+%% extension code links to it does not stop it.
 %%
 %% Each write of the settings is a call to the application controller,
 %% which does not answer while an application stops. The write then fails
@@ -587,9 +588,15 @@ stop_parts(Tag) ->
 %% could exit after any step of a start or a stop. So each step can fail,
 %% and a failed step does not stop the next steps. The release removes the
 %% settings.
+%%
+%% The holder can exit because the `terminate' of its feature store linked
+%% it to a process that exited. The cleanup process runs that `terminate'
+%% again. It traps exits, so the same link does not stop it. Otherwise the
+%% server would start a new cleanup process for each exit, with no end.
 %% @end
 -spec cleanup(Claim :: claim()) -> ok.
 cleanup(Claim = #{tag := Tag}) ->
+    _ = process_flag(trap_exit, true),
     SupName = get_ref_from_tag(instance, Tag),
     %% The holder can exit inside its `start_child' call. Then this check
     %% finds the new child only if `ldclient_sup' gets that call before this

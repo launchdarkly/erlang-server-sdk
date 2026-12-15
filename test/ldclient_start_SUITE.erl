@@ -27,7 +27,8 @@ all() ->
         caller_killed_during_a_stop_completes_the_stop,
         killed_waiting_start_does_not_take_the_claim,
         stop_all_skips_a_tag_whose_start_fails,
-        failed_settings_write_of_a_start_removes_its_settings
+        failed_settings_write_of_a_start_removes_its_settings,
+        linked_process_of_a_store_terminate_does_not_stop_the_cleanup
     ].
 
 init_per_suite(Config) ->
@@ -579,3 +580,33 @@ failed_settings_write_of_a_start_removes_its_settings(_) ->
     "" = ldclient_config:get_value(default, sdk_key),
     ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
     ok = ldclient:stop_instance(Tag).
+
+%% The terminate of the feature store links the process that calls it to a
+%% process that exits. Thus the process that calls stop exits in terminate.
+%% A cleanup process runs terminate again. The cleanup process traps exits,
+%% so the link does not stop it, and it completes the stop. No other cleanup
+%% process runs terminate. The stop of stop_all waits for the claim, so it
+%% returns after the cleanup.
+linked_process_of_a_store_terminate_does_not_stop_the_cleanup(_) ->
+    Tag = linked_stop_tag,
+    ok = ldclient:start_instance("sdk-key", Tag, store_options()),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate_link, self()),
+    try
+        {StopperPid, _} = Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        StopperPid = await_store(store_terminate_linked, Tag),
+        {crashed, linked_process_exit} = await(Stopper),
+        CleanupPid = await_store(store_terminate_linked, Tag),
+        true = CleanupPid =/= StopperPid,
+        {StopAllPid, StopAllRef} = async(fun() -> ldclient:stop_all_instances() end),
+        receive
+            {store_terminate_linked, Tag, Pid} ->
+                ct:fail("terminate of ~p ran again in ~p", [Tag, Pid]);
+            {'DOWN', StopAllRef, process, StopAllPid, Result} ->
+                {result, ok} = Result
+        after 10000 ->
+            ct:fail("stop_all did not return: ~p", [process_info(StopAllPid, current_stacktrace)])
+        end,
+        ok = assert_free(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
