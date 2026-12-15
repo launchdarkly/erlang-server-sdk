@@ -9,6 +9,12 @@
 %% simultaneously access more than one environment. Do not start an instance
 %% every time you need to make a variation or other SDK call.
 %%
+%% == Logging ==
+%%
+%% The SDK logs through the OTP `logger' module, and it does not set a
+%% domain. To change the level of the SDK's log events, use
+%% `logger:set_application_level/2' with the `ldclient' application.
+%%
 %% == Analytics events ==
 %%
 %% Evaluations and the `identify' and `track' calls do not wait for the
@@ -63,7 +69,7 @@
 
 -module(ldclient).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 %% API
 -export([start_instance/1]).
@@ -344,7 +350,7 @@ ensure_context(#{kind := _Kind} = ContextOrContext) -> ContextOrContext;
 ensure_context(UserOrContext) ->
     case maps:is_key(key, UserOrContext) of
         %% We allow legacy users to have an empty key, but we log it.
-        false -> ?LOG_WARNING("Context key is blank. Flag evaluation will proceed, but the context will not be stored in Launchdarkly", #{domain => [ldclient]});
+        false -> ?LD_LOG_WARNING("Context key is blank. Flag evaluation will proceed, but the context will not be stored in Launchdarkly", []);
         true -> ok
     end,
     ldclient_context:new_from_user(UserOrContext).

@@ -6,7 +6,7 @@
 
 -module(ldclient_instance_sup).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(supervisor).
 
@@ -39,7 +39,7 @@ child_spec(Id, Args) ->
 ) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(SupName, UpdateSupName, UpdateWorkerModule, EventSupName, Tag) ->
-    ?LOG_INFO("Starting instance supervisor for ~p with name ~p", [Tag, SupName], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting instance supervisor for ~p with name ~p", [Tag, SupName]),
     supervisor:start_link({local, SupName}, ?MODULE, [UpdateSupName, UpdateWorkerModule, EventSupName, Tag]).
 
 -spec init(Args :: term()) ->

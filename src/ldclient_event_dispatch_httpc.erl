@@ -6,7 +6,7 @@
 
 -module(ldclient_event_dispatch_httpc).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(ldclient_event_dispatch).
 
@@ -117,9 +117,9 @@ inherited_options(Tag) ->
         {ok, Options} ->
             [Opt || {Key, Value} = Opt <- Options, lists:member(Key, ?INHERITED_PROFILE_OPTIONS), is_set(Key, Value)];
         {error, Reason} ->
-            ?LOG_WARNING(
+            ?LD_LOG_WARNING(
                 "Could not read the options of the default httpc profile (~p); event delivery for ~p inherits none of them",
-                [Reason, Tag], #{domain => [ldclient]}),
+                [Reason, Tag]),
             []
     end.
 

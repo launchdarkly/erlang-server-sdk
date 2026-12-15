@@ -8,7 +8,7 @@
 %%-------------------------------------------------------------------
 -module(ldclient_event_worker_sup).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(supervisor).
 
@@ -25,7 +25,7 @@
 -spec start_link(SupName :: atom(), Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(SupName, Tag) ->
-    ?LOG_INFO("Starting event worker supervisor for ~p with name ~p", [Tag, SupName], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting event worker supervisor for ~p with name ~p", [Tag, SupName]),
     supervisor:start_link({local, SupName}, ?MODULE, [Tag]).
 
 -spec init(Args :: term()) ->

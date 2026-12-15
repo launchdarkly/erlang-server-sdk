@@ -7,7 +7,7 @@
 
 -module(ldclient_config).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 %% API
 -export([init/0]).
@@ -424,8 +424,8 @@ set_valid_tag(Key, Value, MapOrUndefined) ->
                 false -> #{Key => Value}
             end;
         false ->
-            ?LOG_WARNING("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
-            " be 64 characters or less, and cannot be an empty string.", [Key], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
+            " be 64 characters or less, and cannot be an empty string.", [Key]),
             MapOrUndefined
     end.
 
@@ -543,5 +543,5 @@ bounded_integer_option(Key, Options, Default, Max) ->
 
 -spec warn_invalid_option(atom(), term(), term()) -> ok.
 warn_invalid_option(Key, Value, Default) ->
-    ?LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default]),
     ok.

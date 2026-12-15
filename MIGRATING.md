@@ -35,11 +35,11 @@ If you upgrade from Erlang/OTP 24 and use `tls_basic_options/0`, make sure that 
 
 ### Understanding changes to logging
 
-**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different.
+**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different. The SDK's warnings and errors still appear by default.
 
 #### Why this is a major version
 
-The `error_logger` API is only for legacy code, and OTP plans to [remove it in a later release](https://www.erlang.org/doc/apps/kernel/logger_chapter#backwards-compatibility-with-error_logger). In 3.x, the SDK's log events carry almost no metadata, so you cannot reliably filter or route them ([#160](https://github.com/launchdarkly/erlang-server-sdk/issues/160)). In 4.0, every SDK log event names its domain and the module that logged it, so you can configure SDK logs like the logs of any other OTP application.
+The `error_logger` API is only for legacy code, and OTP plans to [remove it in a later release](https://www.erlang.org/doc/apps/kernel/logger_chapter#backwards-compatibility-with-error_logger). In 3.x, the SDK's log events carry almost no metadata, so you cannot reliably filter or route them ([#160](https://github.com/launchdarkly/erlang-server-sdk/issues/160)). In 4.0, every SDK log event names the module that logged it, so you can configure SDK logs like the logs of any other OTP application.
 
 The change can break an application that worked around the 3.x logging. An `error_logger` report handler no longer receives SDK log events. A `logger` filter that matches the `error_logger` report or metadata of a 3.x event no longer matches. The SDK's informational messages also move to a lower level, so they are hidden by default in Erlang. Because applications can depend on any of these behaviors, the change is in a major version.
 
@@ -56,15 +56,16 @@ In 3.x, a log event from the SDK is an `error_logger` report. Its metadata holds
             report_cb => ..., pid => ..., gl => ..., time => ...}}
 ```
 
-In 4.0, a log event from the SDK is a standard `logger` event. Its metadata also holds the `ldclient` domain and the location of the call:
+In 4.0, a log event from the SDK is a standard `logger` event. Its metadata also holds the location of the call. The SDK does not set a domain:
 
 ```erlang
 #{level => info,
   msg => {"Received event with ~p flags and ~p segments", [360, 0]},
-  meta => #{domain => [ldclient],
-            mfa => {ldclient_update_stream_server, process_items, 4},
+  meta => #{mfa => {ldclient_update_stream_server, process_items, 4},
             file => "...", line => ..., pid => ..., gl => ..., time => ...}}
 ```
+
+The OTP default handler prints an event only if the event has no domain, or one of the domains that OTP uses for its own events. Because SDK events have no domain, the default handler prints the SDK's warnings and errors, as in 3.x.
 
 #### Understanding changes to log levels
 
@@ -94,9 +95,53 @@ Logger.put_application_level(:ldclient, :info)
 
 The application level applies to every SDK log event. For example, to hide the SDK's warnings and show only its errors, set the level to `error`.
 
+#### Setting the level of one SDK module
+
+To set the level of one SDK module, use `logger:set_module_level/2`. A module level overrides the application level for that module. For example, flag evaluations log their warnings from the `ldclient_eval` module. To show only the errors of flag evaluations:
+
+```erlang
+ok = logger:set_module_level(ldclient_eval, error).
+```
+
+```elixir
+Logger.put_module_level(:ldclient_eval, :error)
+```
+
 #### Filtering SDK logs
 
-Every SDK log event has the domain `[ldclient]`. Use `logger_filters:domain/2` to select or drop SDK events in a handler.
+SDK log events have no domain. To select or drop them in a handler, use a filter that matches the module that logged the event. The name of every SDK module starts with `ldclient`. Add a filter function like this one to your application:
+
+```erlang
+-module(my_log_filters).
+-export([ldclient/2]).
+
+%% Action is log or stop.
+ldclient(#{meta := #{mfa := {Module, _, _}}} = Event, Action) ->
+    case atom_to_binary(Module) of
+        <<"ldclient", _/binary>> when Action =:= log -> Event;
+        <<"ldclient", _/binary>> -> stop;
+        _ -> ignore
+    end;
+ldclient(_Event, _Action) ->
+    ignore.
+```
+
+```elixir
+defmodule MyApp.LogFilters do
+  # action is :log or :stop.
+  def ldclient(%{meta: %{mfa: {module, _, _}}} = event, action) do
+    case Atom.to_string(module) do
+      "ldclient" <> _ when action == :log -> event
+      "ldclient" <> _ -> :stop
+      _ -> :ignore
+    end
+  end
+
+  def ldclient(_event, _action), do: :ignore
+end
+```
+
+With `log`, the filter passes SDK events. With `stop`, it drops them. The filter ignores other events, so the other filters of the handler and its `filter_default` decide what happens to them. The filter does not match the crash reports and supervisor reports that OTP logs for SDK processes, or the logs of the SDK's dependencies.
 
 To write the SDK's logs to their own file:
 
@@ -104,29 +149,64 @@ To write the SDK's logs to their own file:
 ok = logger:add_handler(ldclient_log, logger_std_h, #{
     config => #{file => "log/ldclient.log"},
     filter_default => stop,
-    filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [ldclient]}}}]
+    filters => [{ldclient_only, {fun my_log_filters:ldclient/2, log}}]
 }).
+```
+
+```elixir
+:ok = :logger.add_handler(:ldclient_log, :logger_std_h, %{
+  config: %{file: ~c"log/ldclient.log"},
+  filter_default: :stop,
+  filters: [ldclient_only: {&MyApp.LogFilters.ldclient/2, :log}]
+})
 ```
 
 To keep the SDK's logs out of the default handler:
 
 ```erlang
 ok = logger:add_handler_filter(default, drop_ldclient,
-    {fun logger_filters:domain/2, {stop, sub, [ldclient]}}).
+    {fun my_log_filters:ldclient/2, stop}).
 ```
 
 In Elixir 1.15 and later, the default handler is also named `:default`. In earlier versions, it is named `Logger`:
 
 ```elixir
 :ok = :logger.add_handler_filter(:default, :drop_ldclient,
-  {&:logger_filters.domain/2, {:stop, :sub, [:ldclient]}})
+  {&MyApp.LogFilters.ldclient/2, :stop})
+```
+
+To do both in `sys.config`, configure the handlers in the `logger` parameter of the `kernel` application. A `filters` key on the default handler replaces the default filters of OTP, so list them again:
+
+```erlang
+[{kernel,
+  [{logger,
+    [{handler, default, logger_std_h,
+      #{filter_default => stop,
+        filters => [{remote_gl, {fun logger_filters:remote_gl/2, stop}},
+                    {domain, {fun logger_filters:domain/2, {log, super, [otp, sasl]}}},
+                    {no_domain, {fun logger_filters:domain/2, {log, undefined, []}}},
+                    {drop_ldclient, {fun my_log_filters:ldclient/2, stop}}]}},
+     {handler, ldclient_log, logger_std_h,
+      #{config => #{file => "log/ldclient.log"},
+        filter_default => stop,
+        filters => [{ldclient_only, {fun my_log_filters:ldclient/2, log}}]}}]}]}].
+```
+
+In Elixir, configure the default handler in `config/config.exs`. A `filters` key replaces the `remote_gl` filter that Elixir adds, so list it again:
+
+```elixir
+config :logger, :default_handler,
+  filters: [
+    remote_gl: {&:logger_filters.remote_gl/2, :stop},
+    drop_ldclient: {&MyApp.LogFilters.ldclient/2, :stop}
+  ]
 ```
 
 A handler filter does not change the log level. To send the SDK's informational messages to a handler, also set the application level as shown above.
 
 #### Replacing an `error_logger` report handler
 
-If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the domain filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
+If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
 
 ### Understanding changes to `start_instance` return values
 
