@@ -28,7 +28,9 @@ all() ->
         killed_waiting_start_does_not_take_the_claim,
         stop_all_skips_a_tag_whose_start_fails,
         failed_settings_write_of_a_start_removes_its_settings,
-        linked_process_of_a_store_terminate_does_not_stop_the_cleanup
+        linked_process_of_a_store_terminate_does_not_stop_the_cleanup,
+        start_that_raises_before_its_supervisor_starts_leaves_a_free_tag,
+        failed_stop_keeps_the_settings_and_a_second_stop_completes
     ].
 
 init_per_suite(Config) ->
@@ -248,7 +250,7 @@ failed_start_keeps_the_settings_of_a_concurrent_start(_) ->
         First = start_async(Tag, "first-sdk-key", gated_options()),
         Init = await_dispatcher_init(Tag),
         Second = start_async(Tag, "second-sdk-key", instance_options(#{})),
-        ok = wait_until_waiting_for_reply(Second),
+        ok = wait_until_claim_waits(Tag, 1),
         Init ! {release, fail},
         {error, start_failed, _} = await(First),
         ok = await(Second),
@@ -268,7 +270,7 @@ stop_during_a_start_stops_the_started_instance(_) ->
         Starter = start_async(Tag, "sdk-key", gated_options()),
         Init = await_dispatcher_init(Tag),
         Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
-        ok = wait_until_waiting_for_reply(Stopper),
+        ok = wait_until_claim_waits(Tag, 1),
         Init ! {release, ok},
         ok = await(Starter),
         ok = await(Stopper),
@@ -606,6 +608,37 @@ linked_process_of_a_store_terminate_does_not_stop_the_cleanup(_) ->
         after 10000 ->
             ct:fail("stop_all did not return: ~p", [process_info(StopAllPid, current_stacktrace)])
         end,
+        ok = assert_free(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start that raises an error before the supervisor of its instance starts
+%% leaves no part of the instance. A data source that is not an atom makes
+%% the start raise at that step, after the start registered its settings.
+%% The start removes those settings, and the tag is free.
+start_that_raises_before_its_supervisor_starts_leaves_a_free_tag(_) ->
+    Tag = raised_tag,
+    {'EXIT', {badarg, _}} =
+        (catch ldclient:start_instance("sdk-key", Tag, instance_options(#{datasource => "testdata"}))),
+    ok = assert_free(Tag),
+    ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
+    ok = ldclient:stop_instance(Tag).
+
+%% A stop raises an error in the terminate of the feature store. The stop
+%% keeps the settings, because a part of the instance can still run. A
+%% second stop completes, and then the tag is free.
+failed_stop_keeps_the_settings_and_a_second_stop_completes(_) ->
+    Tag = failed_stop_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, store_options()),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+    try
+        {StopperPid, _} = Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        StopperPid = await_store(store_terminate, Tag),
+        StopperPid ! {release, fail},
+        {crashed, {{store_call_failed, terminate}, _}} = await(Stopper),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        ok = ldclient:stop_instance(Tag),
         ok = assert_free(Tag)
     after
         ldclient_storage_gated:clear_gates(Tag)

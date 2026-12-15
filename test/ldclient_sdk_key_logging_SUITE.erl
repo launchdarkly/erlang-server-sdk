@@ -16,7 +16,8 @@
     event_dispatch_httpc_error_does_not_log_sdk_key/1,
     streaming_connection_error_does_not_log_sdk_key/1,
     failed_start_call_does_not_log_the_settings/1,
-    failed_settings_write_does_not_log_the_settings/1
+    failed_settings_write_does_not_log_the_settings/1,
+    failed_register_call_does_not_log_the_settings/1
 ]).
 
 %% logger handler callback
@@ -33,7 +34,8 @@ all() ->
         event_dispatch_httpc_error_does_not_log_sdk_key,
         streaming_connection_error_does_not_log_sdk_key,
         failed_start_call_does_not_log_the_settings,
-        failed_settings_write_does_not_log_the_settings
+        failed_settings_write_does_not_log_the_settings,
+        failed_register_call_does_not_log_the_settings
     ].
 
 init_per_suite(Config) ->
@@ -242,9 +244,61 @@ failed_settings_write_does_not_log_the_settings(_) ->
     [] = [Log || Log <- Logs, string:find(Log, SdkKey) =/= nomatch orelse string:find(Log, RedisPassword) =/= nomatch],
     ok = ldclient:stop_instance(other_tag).
 
+%% The instance server exits after a start gets the claim of its tag, and
+%% before the start sends its settings to the server. The test suspends
+%% ldclient_sup, so the start waits in a call to ldclient_sup between these
+%% steps. Then the call with the settings fails. The start exits with a
+%% reason that names the tag, not the settings. The test catches no exit,
+%% so the process that starts the instance writes a crash report.
+failed_register_call_does_not_log_the_settings(_) ->
+    SdkKey = "sdk-register-key-1357",
+    RedisPassword = "redis-register-pass-2468",
+    Options = #{redis_password => RedisPassword},
+    Server = whereis(ldclient_instance),
+    flush_messages(),
+    ok = sys:suspend(ldclient_sup),
+    {Pid, Ref} =
+        try
+            Starter = {StarterPid, _} = proc_lib:spawn_opt(
+                fun() -> ldclient:start_instance(SdkKey, register_tag, Options) end, [monitor]),
+            ok = wait_until_call_queued(ldclient_sup, StarterPid, 1000),
+            ServerRef = erlang:monitor(process, Server),
+            exit(Server, kill),
+            receive
+                {'DOWN', ServerRef, process, Server, killed} -> ok
+            end,
+            Starter
+        after
+            ok = sys:resume(ldclient_sup)
+        end,
+    receive
+        {'DOWN', Ref, process, Pid, Exit} ->
+            {noproc, {ldclient_instance, {start, register_tag}}} = Exit
+    after 5000 ->
+        ct:fail("The process that starts the instance did not exit")
+    end,
+    Logs = collect_logs(),
+    true = lists:any(fun(Log) -> string:find(Log, "register_tag") =/= nomatch end, Logs),
+    [] = [Log || Log <- Logs, string:find(Log, SdkKey) =/= nomatch orelse string:find(Log, RedisPassword) =/= nomatch],
+    false = lists:member(register_tag, ldclient_config:get_registered_tags()).
+
 %%====================================================================
 %% Helper functions
 %%====================================================================
+
+%% Wait until a process has sent a call to a registered server, and the call
+%% waits in the message queue of that server.
+wait_until_call_queued(Server, Pid, 0) ->
+    ct:fail("~p has no call from ~p in its queue", [Server, Pid]);
+wait_until_call_queued(Server, Pid, Retries) ->
+    {messages, Messages} = process_info(whereis(Server), messages),
+    case [From || {'$gen_call', {From, _}, _} <- Messages, From =:= Pid] of
+        [_ | _] ->
+            ok;
+        [] ->
+            timer:sleep(5),
+            wait_until_call_queued(Server, Pid, Retries - 1)
+    end.
 
 %% Get the text of the log events that the handler sent to this process.
 collect_logs() ->

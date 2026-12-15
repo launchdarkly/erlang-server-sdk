@@ -515,7 +515,8 @@ add_instance(Claim = #{tag := Tag}, Settings) ->
 %% @private
 %%
 %% The supervisor of the instance exists, so the instance keeps its
-%% settings when a step raises.
+%% settings when a step raises. The release after the steps is outside the
+%% `try' block, so a failed release does not release the claim again.
 %% @end
 -spec start_parts(Claim :: claim(), Settings :: map(),
     Parts :: {SupName :: atom(), UpdateSupName :: atom(), UpdateWorkerModule :: atom()}) -> ok.
@@ -527,28 +528,29 @@ start_parts(Claim = #{tag := Tag}, Settings, {SupName, UpdateSupName, UpdateWork
         ok = FeatureStore:init(SupName, Tag, []),
         % Start stream client
         true = ldclient_update_processor_state:create_initialized_state(Tag, false),
-        start_updater(UpdateSupName, UpdateWorkerModule, Tag)
-    of
-        ok -> release(Claim, keep)
+        ok = start_updater(UpdateSupName, UpdateWorkerModule, Tag)
     catch
         Class:Reason:Stacktrace ->
             release_and_raise(Claim, keep, Class, Reason, Stacktrace)
-    end.
+    end,
+    release(Claim, keep).
 
 %% @doc Stop a client instance with the claim of its tag
 %% @private
 %%
 %% A stop that raises keeps the settings, because a part of the instance
-%% can still run.
+%% can still run. The release after the steps is outside the `try' block,
+%% so a failed release does not release the claim again.
 %% @end
 -spec stop_claimed(Claim :: claim()) -> ok.
 stop_claimed(Claim = #{tag := Tag}) ->
-    try stop_parts(Tag) of
-        ok -> release(Claim, remove)
+    try
+        ok = stop_parts(Tag)
     catch
         Class:Reason:Stacktrace ->
             release_and_raise(Claim, keep, Class, Reason, Stacktrace)
-    end.
+    end,
+    release(Claim, remove).
 
 %% @doc Stop a client instance if its tag has settings
 %% @private
