@@ -15,7 +15,8 @@
     format_status_event_process_server_redacts_sdk_key/1,
     event_dispatch_httpc_error_does_not_log_sdk_key/1,
     streaming_connection_error_does_not_log_sdk_key/1,
-    failed_start_call_does_not_log_the_settings/1
+    failed_start_call_does_not_log_the_settings/1,
+    failed_settings_write_does_not_log_the_settings/1
 ]).
 
 %% logger handler callback
@@ -31,7 +32,8 @@ all() ->
         format_status_event_process_server_redacts_sdk_key,
         event_dispatch_httpc_error_does_not_log_sdk_key,
         streaming_connection_error_does_not_log_sdk_key,
-        failed_start_call_does_not_log_the_settings
+        failed_start_call_does_not_log_the_settings,
+        failed_settings_write_does_not_log_the_settings
     ].
 
 init_per_suite(Config) ->
@@ -198,6 +200,47 @@ failed_start_call_does_not_log_the_settings(_) ->
     after
         {ok, _} = application:ensure_all_started(ldclient)
     end.
+
+%% A stop removes the settings of its instance with a call to the
+%% application controller. The application controller does not answer
+%% while an application stops. The test suspends the application controller
+%% to get the same effect. The write fails after 5 seconds, and its error
+%% holds the settings of all instances. The instance server continues, and
+%% no log event holds the settings of the other instance. The stop exits
+%% with a reason that names only the request and the tag. The application
+%% controller applies the write when it continues.
+failed_settings_write_does_not_log_the_settings(_) ->
+    SdkKey = "sdk-other-key-8642",
+    RedisPassword = "redis-other-pass-9753",
+    Options = #{send_events => false, feature_store => ldclient_storage_map, datasource => testdata},
+    ok = ldclient:start_instance(SdkKey, other_tag, Options#{redis_password => RedisPassword}),
+    ok = ldclient:start_instance("sdk-stopped-key", stopped_tag, Options),
+    Server = whereis(ldclient_instance),
+    flush_messages(),
+    Controller = whereis(application_controller),
+    ok = sys:suspend(Controller),
+    Exit =
+        try
+            {Pid, Ref} = proc_lib:spawn_opt(fun() -> ldclient:stop_instance(stopped_tag) end, [monitor]),
+            receive
+                {'DOWN', Ref, process, Pid, Reason} -> Reason
+            after 10000 ->
+                ct:fail("The process that stops the instance did not exit")
+            end
+        after
+            ok = sys:resume(Controller)
+        end,
+    {settings_not_written, {ldclient_instance, {stop, stopped_tag}}} = Exit,
+    Server = whereis(ldclient_instance),
+    %% The application controller applies the queued write before it
+    %% answers this call.
+    _ = application:which_applications(),
+    false = lists:member(stopped_tag, ldclient_config:get_registered_tags()),
+    SdkKey = ldclient_config:get_value(other_tag, sdk_key),
+    Logs = collect_logs(),
+    true = lists:any(fun(Log) -> string:find(Log, "stopped_tag") =/= nomatch end, Logs),
+    [] = [Log || Log <- Logs, string:find(Log, SdkKey) =/= nomatch orelse string:find(Log, RedisPassword) =/= nomatch],
+    ok = ldclient:stop_instance(other_tag).
 
 %%====================================================================
 %% Helper functions

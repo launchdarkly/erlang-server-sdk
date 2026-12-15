@@ -26,7 +26,8 @@ all() ->
         caller_killed_during_a_start_leaves_a_free_tag,
         caller_killed_during_a_stop_completes_the_stop,
         killed_waiting_start_does_not_take_the_claim,
-        stop_all_skips_a_tag_whose_start_fails
+        stop_all_skips_a_tag_whose_start_fails,
+        failed_settings_write_of_a_start_removes_its_settings
     ].
 
 init_per_suite(Config) ->
@@ -175,6 +176,26 @@ wait_until_restarted(Id, Retries) ->
         _ ->
             timer:sleep(5),
             wait_until_restarted(Id, Retries - 1)
+    end.
+
+%% Wait until the message queue of the application controller holds N
+%% writes of the instance settings from a process. A write whose call timed
+%% out stays in the queue.
+wait_until_writes_queued(Controller, Pid, N) ->
+    wait_until_writes_queued(Controller, Pid, N, 2000).
+
+wait_until_writes_queued(Controller, Pid, N, 0) ->
+    ct:fail("~p did not send ~p writes to ~p: ~p",
+        [Pid, N, Controller, process_info(Pid, current_stacktrace)]);
+wait_until_writes_queued(Controller, Pid, N, Retries) ->
+    {messages, Messages} = process_info(Controller, messages),
+    Writes = [W || W = {'$gen_call', {From, _}, {set_env, ldclient, instances, _, _}} <- Messages, From =:= Pid],
+    case length(Writes) of
+        N ->
+            ok;
+        _ ->
+            timer:sleep(5),
+            wait_until_writes_queued(Controller, Pid, N, Retries - 1)
     end.
 
 %%====================================================================
@@ -531,3 +552,30 @@ stop_all_skips_a_tag_whose_start_fails(_) ->
     after
         ldclient_event_dispatch_gated:clear_gate(Tag)
     end.
+
+%% A start writes its settings with a call to the application controller.
+%% The test suspends the application controller, so the write fails after
+%% 5 seconds. The application controller can still apply that write later.
+%% Thus the start removes its settings with a second write, and then it
+%% raises an error. The test resumes the application controller after the
+%% second write is in its queue. The application controller applies both
+%% writes, so the tag has no settings. The instance server continues.
+failed_settings_write_of_a_start_removes_its_settings(_) ->
+    Tag = unwritten_tag,
+    Server = whereis(ldclient_instance),
+    Controller = whereis(application_controller),
+    ok = sys:suspend(Controller),
+    Starter =
+        try
+            S = start_async(Tag, "sdk-key", instance_options(#{})),
+            ok = wait_until_writes_queued(Controller, Server, 2),
+            S
+        after
+            ok = sys:resume(Controller)
+        end,
+    {crashed, {settings_not_written, {ldclient_instance, {start, Tag}}}} = await(Starter),
+    Server = whereis(ldclient_instance),
+    ok = assert_free(Tag),
+    "" = ldclient_config:get_value(default, sdk_key),
+    ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
+    ok = ldclient:stop_instance(Tag).

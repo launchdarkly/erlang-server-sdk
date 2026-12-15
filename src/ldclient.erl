@@ -135,6 +135,14 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% the supervisor of an instance. Those steps include the `init/2' of a
 %% custom event dispatcher.
 %%
+%% While an application stops, the application controller does not answer.
+%% A start or stop at that time, for example from the `prep_stop/1' or
+%% `stop/1' of an application, cannot write the options. Each write waits
+%% 5 seconds. When the write of its options fails, a start removes them
+%% again with a second write. Then it exits with the reason
+%% `{settings_not_written, {ldclient_instance, {start, Tag}}}', within 10
+%% seconds. After such a start, no part of the instance runs.
+%%
 %% If the process that calls this function exits before the call returns,
 %% the SDK stops the parts of the instance that exist and removes its
 %% options.
@@ -173,6 +181,11 @@ stop_instance() ->
 %% A stop for a tag that a start or another stop uses waits until that start
 %% or stop completes. If the process that calls this function exits before
 %% the call returns, the SDK completes the stop.
+%%
+%% While an application stops, a stop can exit after 5 seconds with the
+%% reason `{settings_not_written, {ldclient_instance, {stop, Tag}}}'. See
+%% {@link start_instance/3}. The instance is stopped then, and its options
+%% are removed when the application controller answers again.
 %%
 %% Do not call this function from code that the SDK runs while it starts or
 %% stops an instance. See {@link start_instance/3}.

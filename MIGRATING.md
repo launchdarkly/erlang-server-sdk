@@ -249,6 +249,11 @@ Calls for different tags do not wait for each other, except in the steps that ad
 
 If the process that calls `start_instance` or `stop_instance` exits before the call returns, the SDK stops the parts of the instance that exist and removes its options. Then the tag is free for a new start.
 
+When a start or stop cannot reach the SDK or cannot write the options, it exits with a reason that names the call and the tag, and not the options:
+
+- If the ldclient application is not running, a start exits with `{noproc, {ldclient_instance, {start, Tag}}}`, and a stop with `{noproc, {ldclient_instance, {stop, Tag}}}`. In 3.x, the reason named an internal SDK process, or a start raised `{badmatch, undefined}` when the application was not loaded.
+- While an application stops, for example in the `prep_stop/1` or `stop/1` of your application, the application controller does not answer. A stop then waits 5 seconds, as in 3.x, and exits with `{settings_not_written, {ldclient_instance, {stop, Tag}}}`. A start waits up to 10 seconds, because it also removes the options that it tried to write, and exits with `{settings_not_written, {ldclient_instance, {start, Tag}}}`. In 3.x, both calls exited with a `timeout` reason that held the options of all instances. After such a start, no part of the instance runs. After such a stop, the instance is stopped, and its options are removed when the application controller answers again.
+
 #### Changing the options of a running instance
 
 If your application calls `start_instance` again to change the options of a running instance, stop the instance first. Then start it with the new options:

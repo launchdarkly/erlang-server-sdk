@@ -37,6 +37,13 @@
 %% of the store did not run or did not complete. The cleanup process ignores
 %% errors from `terminate'.
 %%
+%% Each write of the settings is a call to the application controller,
+%% which does not answer while an application stops. The write then fails
+%% after 5 seconds, and the start or stop exits with the reason
+%% `settings_not_written'. The application controller can still apply the
+%% write later. Thus after a failed write, a release with `remove' removes
+%% the settings again.
+%%
 %% A start that raises an error after it starts the supervisor of the
 %% instance can leave a partly started instance. Later calls see that
 %% instance, and a stop removes it.
@@ -160,6 +167,10 @@
     | {register, Tag :: atom(), Ref :: reference(), Settings :: map()}
     | {release, Tag :: atom(), Ref :: reference(), outcome()}.
 
+-type write_result() :: ok | {error, settings_not_written}.
+%% The reply to a register or release request. Only a request that writes
+%% the settings can get the error.
+
 %%===================================================================
 %% API
 %%===================================================================
@@ -230,7 +241,7 @@ init([]) ->
 %%===================================================================
 
 -spec handle_call(Request :: request(), From :: gen_server:from(), State :: state()) ->
-    {reply, ok, NewState :: state()} | {noreply, NewState :: state()}.
+    {reply, write_result(), NewState :: state()} | {noreply, NewState :: state()}.
 handle_call({claim, Tag, Kind}, From, State = #{tags := Tags}) ->
     case Tags of
         #{Tag := TagState = #{waiting := Waiting}} ->
@@ -241,13 +252,15 @@ handle_call({claim, Tag, Kind}, From, State = #{tags := Tags}) ->
     end;
 handle_call({register, Tag, Ref, Settings}, _From, State) ->
     Holder = #{ref := Ref} = get_holder(Tag, State),
-    ok = ldclient_config:register(Tag, Settings),
-    {reply, ok, set_holder(Tag, Holder#{registered := true}, State)};
+    Reply = write_settings(fun() -> ldclient_config:register(Tag, Settings) end),
+    %% A failed write can still change the settings later. Thus the holder
+    %% is registered also after a failed write.
+    {reply, Reply, set_holder(Tag, Holder#{registered := true}, State)};
 handle_call({release, Tag, Ref, Outcome}, _From, State = #{monitors := Monitors}) ->
     Holder = #{ref := Ref, monitor := Monitor} = get_holder(Tag, State),
     true = erlang:demonitor(Monitor, [flush]),
-    ok = apply_outcome(Tag, Holder, Outcome),
-    {reply, ok, next(Tag, State#{monitors := maps:remove(Monitor, Monitors)})}.
+    Reply = apply_outcome(Tag, Holder, Outcome),
+    {reply, Reply, next(Tag, State#{monitors := maps:remove(Monitor, Monitors)})}.
 
 -spec handle_cast(Request :: term(), State :: state()) -> {noreply, NewState :: state()}.
 handle_cast(_Request, State) ->
@@ -321,13 +334,33 @@ holder_exited(Tag, State = #{monitors := Monitors}) ->
             NewState#{monitors := Monitors#{Monitor => Tag}}
     end.
 
--spec apply_outcome(Tag :: atom(), Holder :: holder(), Outcome :: outcome()) -> ok.
+-spec apply_outcome(Tag :: atom(), Holder :: holder(), Outcome :: outcome()) -> write_result().
 apply_outcome(Tag, #{kind := stop}, remove) ->
-    ldclient_config:unregister(Tag);
+    write_settings(fun() -> ldclient_config:unregister(Tag) end);
 apply_outcome(Tag, #{kind := start, registered := true}, remove) ->
-    ldclient_config:unregister(Tag);
+    write_settings(fun() -> ldclient_config:unregister(Tag) end);
 apply_outcome(_Tag, _Holder, _Outcome) ->
     ok.
+
+%% @doc Write the settings of the instances
+%% @private
+%%
+%% The write calls the application controller, with a timeout of 5
+%% seconds. Do not use the timeout `infinity'. While an application stops,
+%% the application controller waits for the application, and the
+%% application can wait for a stop in this server. Then the two would wait
+%% for each other forever. A failed write does not stop this server,
+%% because the server has the claims of all tags. The reply does not hold
+%% the reason of the failure, because that reason holds the settings of all
+%% instances.
+%% @end
+-spec write_settings(Write :: fun(() -> ok)) -> write_result().
+write_settings(Write) ->
+    try
+        Write()
+    catch
+        _:_ -> {error, settings_not_written}
+    end.
 
 -spec get_holder(Tag :: atom(), State :: state()) -> holder().
 get_holder(Tag, #{tags := Tags}) ->
@@ -372,8 +405,10 @@ release(#{server := Server, tag := Tag, ref := Ref, name := Name}, Outcome) ->
 %% @doc Release a claim after an exception, and raise the exception again
 %% @private
 %%
-%% A failed release does not hide the exception. A release fails only when
-%% the instance server exited, and then the claim does not exist.
+%% A failed release does not hide the exception. A release fails when the
+%% instance server exited, and then the claim does not exist. A release
+%% also fails when the server cannot remove the settings, and then the
+%% server ends the claim all the same.
 %% @end
 -spec release_and_raise(Claim :: claim(), Outcome :: outcome(),
     Class :: error | exit | throw, Reason :: term(), Stacktrace :: erlang:stacktrace()) -> no_return().
@@ -391,12 +426,16 @@ release_and_raise(Claim, Outcome, Class, Reason, Stacktrace) ->
 %% running, `gen_server:call/3' exits with the request in its reason. The
 %% request to register settings holds the SDK key and the Redis password.
 %% So the caller exits with a reason that names only the request and the
-%% tag.
+%% tag. When the server replies `{error, Reason}', the caller exits in the
+%% same way.
 %% @end
 -spec call(Server :: pid() | atom(), Request :: request(), Name :: request_name()) -> term().
 call(Server, Request, Name) ->
-    try
-        gen_server:call(Server, Request, infinity)
+    try gen_server:call(Server, Request, infinity) of
+        {error, Reason} ->
+            exit({Reason, {?MODULE, Name}});
+        Reply ->
+            Reply
     catch
         exit:{Reason, {gen_server, call, _}} ->
             exit({Reason, {?MODULE, Name}})
