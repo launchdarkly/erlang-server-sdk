@@ -241,13 +241,13 @@ In 3.x, a call for a running tag returned the same error, but first it replaced 
 
 In 4.0, the SDK runs the `start_instance` and `stop_instance` calls for one tag one at a time, in the order of the calls. A call for a tag that another start or stop is using waits until that start or stop completes:
 
-- A second start waits for the first start. If the first start succeeds, the second start returns `{error, already_started, Pid}`. If the first start fails, the second start starts the instance with its own options.
-- A stop waits for the start, and then stops the instance.
+- A second start waits for the first start. If the first start succeeds, the second start returns `{error, already_started, Pid}`. If the first start returns `{error, start_failed, Reason}`, the second start starts the instance with its own options. A first start that raises an error can leave a partly started instance. Then the second start returns `already_started`, and a stop removes the instance.
+- A stop waits for the start, and then stops the instance. If the start left no instance, the stop raises an error, as a stop for a tag that never started does.
 - A start waits for the stop, and then starts a new instance.
 
-Calls for different tags do not wait for each other, except in the steps that add or remove the supervisor of an instance. Those steps include the `init/2` of a custom event dispatcher. Thus a start that waits for its feature store, for example for an unreachable Redis server, does not delay the calls for other tags.
+Calls for different tags do not wait for each other, except in the steps that add or remove the supervisor of an instance. Those steps include the `init/2` of a custom event dispatcher. Calls for instances that use the same test data source also wait for each other. Thus a start that waits for its feature store, for example for an unreachable Redis server, does not delay the calls for other tags that do not share its test data source.
 
-If the process that calls `start_instance` or `stop_instance` exits before the call returns, the SDK stops the parts of the instance that exist and removes its options. Then the tag is free for a new start.
+If the process that calls `start_instance` exits before the call returns, the SDK stops the parts of the instance that this call started, and removes the options that this call set. If the process that calls `stop_instance` exits before the call returns, the SDK completes the stop.
 
 When a start or stop cannot reach the SDK or cannot write the options, it exits with a reason that names the call and the tag, and not the options:
 

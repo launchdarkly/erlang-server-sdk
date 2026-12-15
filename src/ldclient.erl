@@ -129,11 +129,17 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% The SDK runs the starts and stops of one tag one at a time, in the order
 %% of the calls. A start for a tag that another start or stop uses waits
 %% until that start or stop completes. If an earlier start succeeds, this
-%% start returns `{error, already_started, Pid}'. If it fails, this start
-%% starts the instance with its own options. Starts and stops of different
-%% tags do not wait for each other, except in the steps that add or remove
-%% the supervisor of an instance. Those steps include the `init/2' of a
-%% custom event dispatcher.
+%% start returns `{error, already_started, Pid}'. If the earlier start
+%% returns `{error, start_failed, Reason}', this start starts the instance
+%% with its own options. An earlier start that raises an error can leave a
+%% partly started instance. Then this start returns `already_started', and
+%% a stop removes the partly started instance.
+%%
+%% Starts and stops of different tags do not wait for each other, except in
+%% the steps that add or remove the supervisor of an instance. Those steps
+%% include the `init/2' of a custom event dispatcher. Starts and stops of
+%% instances that use the same test data source also wait for each other.
+%% The SDK writes the options of all tags one at a time.
 %%
 %% While an application stops, the application controller does not answer.
 %% A start or stop at that time, for example from the `prep_stop/1' or
@@ -144,8 +150,8 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% seconds. After such a start, no part of the instance runs.
 %%
 %% If the process that calls this function exits before the call returns,
-%% the SDK stops the parts of the instance that exist and removes its
-%% options.
+%% the SDK stops the parts of the instance that this call started, and
+%% removes the options that this call set.
 %%
 %% Do not call `start_instance' or `stop_instance' from code that the SDK
 %% runs while it starts or stops an instance, such as a custom feature store,
@@ -161,6 +167,12 @@ start_instance(SdkKey, Tag, Options) when is_list(SdkKey), is_atom(Tag), is_map(
 
 %% @doc Stop all client instances
 %%
+%% Stops each instance that has options when the call starts, one tag at a
+%% time. The stop of a tag that a start or stop uses waits until that start
+%% or stop completes. A tag whose start returned `start_failed' in that time
+%% has no options, and this function skips it. If the process that calls
+%% this function exits before the call returns, the SDK completes the stop
+%% of the current tag. The tags that it did not stop yet keep running.
 %% @end
 -spec stop_all_instances() -> ok.
 stop_all_instances() ->

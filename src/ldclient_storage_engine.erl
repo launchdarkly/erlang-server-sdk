@@ -66,6 +66,8 @@
 %% `terminate' is the opposite of `init'. It is expected to clean up any
 %% resources and fully shut down the storage backend.
 %% The SDK can call `terminate' when `init' did not run or did not complete,
-%% because the process that starts the instance exited. In that case the SDK
-%% ignores errors from `terminate'.
+%% because the process that starts the instance exited. The SDK can also
+%% call `terminate' more than once for one instance, because the process
+%% that stops the instance exited during or after `terminate'. In these
+%% cases the SDK ignores errors from `terminate'.
 -callback terminate(Tag :: atom()) -> ok.

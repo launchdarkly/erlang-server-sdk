@@ -34,9 +34,11 @@
 %% process. The cleanup process stops the parts of the instance that exist,
 %% and then the server removes the settings. Then the tag is free. The
 %% cleanup process calls `terminate' of the feature store also when `init'
-%% of the store did not run or did not complete. The cleanup process ignores
-%% errors from `terminate'. It traps exits, so the exit of a process that
-%% extension code links to it does not stop it.
+%% of the store did not run or did not complete. It also calls `terminate'
+%% when a stop already called it, because the stop can exit during or after
+%% `terminate'. The cleanup process ignores errors from `terminate'. It
+%% traps exits, so the exit of a process that extension code links to it
+%% does not stop it.
 %%
 %% Each write of the settings is a call to the application controller,
 %% which does not answer while an application stops. The write then fails
