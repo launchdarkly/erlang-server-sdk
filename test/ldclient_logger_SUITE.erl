@@ -16,16 +16,26 @@
     application_level_filters_warnings/1,
     module_level_applies_to_one_module/1,
     sdk_warnings_reach_the_default_handler_without_a_domain/1,
-    sdk_modules_log_only_through_ldclient_logger/1
+    sdk_modules_log_only_through_ldclient_logger/1,
+    custom_logger_receives_events_with_the_location/1,
+    custom_logger_is_loaded_when_needed/1,
+    raising_logger_does_not_stop_sdk_processes/1,
+    invalid_logger_setting_uses_the_default/1,
+    invalid_logger_setting_logs_a_warning_at_start/1
 ]).
 
 %% logger handler callback
 -export([log/2]).
 
 -define(HANDLER_ID, ldclient_logger_test_handler).
+%% The test logger modules send their messages to this name.
+-define(EVENTS, ldclient_logger_events).
 -define(UNKNOWN_FLAG_WARNING, "Unknown feature flag ~p; returning default value").
 -define(UNKNOWN_EXTENSION_WARNING,
     "File had unrecognized file extension. Valid extensions are .yaml and .json. File: ~p").
+-define(CAPACITY_WARNING,
+    "Exceeded event queue capacity (~b) for ~p: dropped ~b events since the last flush."
+    " Increase events_capacity to avoid dropping events.").
 
 %%====================================================================
 %% ct functions
@@ -38,7 +48,12 @@ all() ->
         application_level_filters_warnings,
         module_level_applies_to_one_module,
         sdk_warnings_reach_the_default_handler_without_a_domain,
-        sdk_modules_log_only_through_ldclient_logger
+        sdk_modules_log_only_through_ldclient_logger,
+        custom_logger_receives_events_with_the_location,
+        custom_logger_is_loaded_when_needed,
+        raising_logger_does_not_stop_sdk_processes,
+        invalid_logger_setting_uses_the_default,
+        invalid_logger_setting_logs_a_warning_at_start
     ].
 
 init_per_suite(Config) ->
@@ -56,10 +71,13 @@ init_per_testcase(_, Config) ->
     %% receives the events that the default handler prints.
     HandlerConfig = ?config(default_handler_filters, Config),
     ok = logger:add_handler(?HANDLER_ID, ?MODULE, HandlerConfig#{config => #{parent => self()}}),
+    true = register(?EVENTS, self()),
     [{primary_level, PrimaryLevel} | Config].
 
 end_per_testcase(_, Config) ->
     ldclient:stop_all_instances(),
+    ok = application:unset_env(ldclient, logger),
+    _ = catch unregister(?EVENTS),
     ok = logger:remove_handler(?HANDLER_ID),
     ok = logger:unset_application_level(ldclient),
     ok = logger:set_primary_config(level, ?config(primary_level, Config)),
@@ -128,13 +146,124 @@ sdk_warnings_reach_the_default_handler_without_a_domain(Config) ->
     true = FileServer =/= self(),
     false = maps:is_key(domain, FileMeta).
 
-%% SDK modules log only through the SDK log macros. Only ldclient_logger
-%% calls OTP logger to log an event.
+%% A direct call to OTP logger or error_logger does not use the logger
+%% setting. Only ldclient_logger calls OTP logger to log an event.
 sdk_modules_log_only_through_ldclient_logger(_) ->
     {ok, Modules} = application:get_key(ldclient, modules),
     true = lists:member(ldclient_eval, Modules),
     [] = [{Module, Import} || Module <- Modules, Module =/= ldclient_logger,
         Import <- imports(Module), is_log_call(Import)].
+
+custom_logger_receives_events_with_the_location(_) ->
+    start_instance(),
+    ok = application:set_env(ldclient, logger, ldclient_logger_forward),
+    Context = ldclient_context:new(<<"user-key">>),
+    false = ldclient:variation(<<"missing-flag">>, Context, false),
+    Self = self(),
+    [{Self, {warning, ?UNKNOWN_FLAG_WARNING, [<<"missing-flag">>], Meta}}] = forwarded_events(),
+    [file, line, mfa] = lists:sort(maps:keys(Meta)),
+    #{mfa := {ldclient_eval, maybe_warn_unknown_flag, 2}, file := File, line := Line} = Meta,
+    "ldclient_eval.erl" = filename:basename(File),
+    true = is_integer(Line),
+    %% The custom logger replaces the default logger.
+    0 = count_unknown_flag_warnings(collect_sdk_events()),
+    %% The SDK checks the level before it calls the custom logger.
+    ok = logger:set_application_level(ldclient, error),
+    false = ldclient:variation(<<"missing-flag">>, Context, false),
+    [] = forwarded_events(),
+    ok = logger:unset_application_level(ldclient),
+    %% A change to the setting applies to the next event.
+    ok = application:unset_env(ldclient, logger),
+    false = ldclient:variation(<<"missing-flag">>, Context, false),
+    [] = forwarded_events(),
+    1 = count_unknown_flag_warnings(collect_sdk_events()).
+
+%% In interactive mode, a module is loaded when it is first called. The SDK
+%% loads a custom logger module that is not loaded yet.
+custom_logger_is_loaded_when_needed(_) ->
+    start_instance(),
+    {module, ldclient_logger_forward} = code:ensure_loaded(ldclient_logger_forward),
+    _ = code:purge(ldclient_logger_forward),
+    true = code:delete(ldclient_logger_forward),
+    _ = code:purge(ldclient_logger_forward),
+    false = erlang:module_loaded(ldclient_logger_forward),
+    ok = application:set_env(ldclient, logger, ldclient_logger_forward),
+    false = ldclient:variation(<<"missing-flag">>, ldclient_context:new(<<"user-key">>), false),
+    [{_, {warning, ?UNKNOWN_FLAG_WARNING, [<<"missing-flag">>], _}}] = forwarded_events(),
+    0 = count_unknown_flag_warnings(collect_sdk_events()).
+
+%% The SDK catches an exception from a custom logger in its own processes
+%% and in the processes that call it. It logs the event and the exception
+%% through OTP logger.
+raising_logger_does_not_stop_sdk_processes(Config) ->
+    start_instance(),
+    ok = application:set_env(ldclient, logger, ldclient_logger_raise),
+    %% An evaluation completes in the calling process.
+    false = ldclient:variation(<<"missing-flag">>, ldclient_context:new(<<"user-key">>), false),
+    Self = self(),
+    ok = receive_raising_log(Self, ?UNKNOWN_FLAG_WARNING),
+    %% A data source process continues.
+    start_file_instance(Config),
+    FileServer = receive_raising_log(?UNKNOWN_EXTENSION_WARNING),
+    _ = sys:get_state(FileServer),
+    %% The event server continues. The buffer holds one event, so the flush
+    %% reports the second event as dropped.
+    EventSink = start_event_sink(),
+    ok = ldclient:start_instance("", events_instance, #{
+        send_events => true,
+        events_capacity => 1,
+        events_inbox_capacity => 100,
+        events_dispatcher => ldclient_event_dispatch_test,
+        feature_store => ldclient_storage_map,
+        datasource => testdata
+    }),
+    ok = ldclient:identify(ldclient_context:new(<<"context-1">>), events_instance),
+    ok = ldclient:identify(ldclient_context:new(<<"context-2">>), events_instance),
+    ok = ldclient_event_server:flush(events_instance),
+    EventServer = whereis(ldclient_event_server_events_instance),
+    ok = receive_raising_log(EventServer, ?CAPACITY_WARNING),
+    _ = sys:get_state(EventServer),
+    ok = ldclient:stop_instance(events_instance),
+    exit(EventSink, kill),
+    %% The default handler gets each event, and an error for each exception.
+    Events = collect_sdk_log_events(),
+    1 = count_unknown_flag_warnings([{Level, Module, Msg} || {Level, Module, Msg, _} <- Events]),
+    [_] = [ok || {warning, ldclient_update_file_server, {?UNKNOWN_EXTENSION_WARNING, _}, _} <- Events],
+    Failures = [Args || {error, ldclient_logger, {_Format, Args}, _} <- Events],
+    true = length(Failures) >= 3,
+    true = lists:all(fun([ldclient_logger_raise, error, logger_failed, _Stacktrace]) -> true end, Failures).
+
+invalid_logger_setting_uses_the_default(_) ->
+    start_instance(),
+    Context = ldclient_context:new(<<"user-key">>),
+    lists:foreach(fun(Value) ->
+        ok = application:set_env(ldclient, logger, Value),
+        false = ldclient:variation(<<"missing-flag">>, Context, false),
+        {1, Value} = {count_unknown_flag_warnings(collect_sdk_events()), Value}
+    end, [
+        %% No module has this name.
+        ldclient_no_such_logger_module,
+        %% These modules do not export log/4.
+        lists,
+        ldclient_logger,
+        %% These values are not module names.
+        "ldclient_logger_forward",
+        {ldclient_logger_forward}
+    ]),
+    [] = forwarded_events().
+
+invalid_logger_setting_logs_a_warning_at_start(_) ->
+    ok = application:stop(ldclient),
+    ok = application:set_env(ldclient, logger, ldclient_no_such_logger_module),
+    ok = application:start(ldclient),
+    [{warning, ldclient_logger, {_, [ldclient_no_such_logger_module]}}] =
+        [Event || {_, ldclient_logger, _} = Event <- collect_sdk_events()],
+    %% A valid setting logs no warning.
+    ok = application:stop(ldclient),
+    ok = application:set_env(ldclient, logger, ldclient_logger_forward),
+    ok = application:start(ldclient),
+    [] = [Event || {_, ldclient_logger, _} = Event <- collect_sdk_events()],
+    [] = [Args || {_, {_, _, Args, #{mfa := {ldclient_logger, _, _}}}} <- forwarded_events()].
 
 %%====================================================================
 %% Helpers
@@ -172,6 +301,12 @@ start_file_instance(Config) ->
         file_paths => [Path]
     }).
 
+%% The test dispatcher sends each payload to a process with this name.
+start_event_sink() ->
+    Sink = spawn(fun Loop() -> receive _ -> Loop() end end),
+    true = register(ldclient_test_events, Sink),
+    Sink.
+
 count_unknown_flag_warnings(Events) ->
     length([Event || {warning, _, {?UNKNOWN_FLAG_WARNING, _}} = Event <- Events]).
 
@@ -206,6 +341,34 @@ collect_sdk_log_events(Acc) ->
             end
     after 500 ->
         lists:reverse(Acc)
+    end.
+
+%% Returns the events that ldclient_logger_forward received, as
+%% {CallingProcess, {Level, Format, Args, Metadata}} tuples.
+forwarded_events() ->
+    forwarded_events([]).
+
+forwarded_events(Acc) ->
+    receive
+        {forwarded_log, Pid, Event} -> forwarded_events([{Pid, Event} | Acc])
+    after 500 ->
+        lists:reverse(Acc)
+    end.
+
+%% Waits until ldclient_logger_raise is called for the format, and returns
+%% the process that called it.
+receive_raising_log(Format) ->
+    receive
+        {raising_log, Pid, {warning, Format}} -> Pid
+    after 5000 ->
+        ct:fail({no_logger_call, Format})
+    end.
+
+receive_raising_log(Pid, Format) ->
+    receive
+        {raising_log, Pid, {warning, Format}} -> ok
+    after 5000 ->
+        ct:fail({no_logger_call, Pid, Format})
     end.
 
 %%====================================================================

@@ -4,7 +4,7 @@
 %% Each macro first checks the OTP logger level for the calling module. If
 %% the level drops the event, the macro does not evaluate its arguments.
 %% Otherwise, the macro gives the event and the location of the call to
-%% ldclient_logger:log_event/4.
+%% ldclient_logger:log_event/4, which calls the configured logger module.
 %%-------------------------------------------------------------------
 
 -ifndef(LDCLIENT_LOGGER_HRL).

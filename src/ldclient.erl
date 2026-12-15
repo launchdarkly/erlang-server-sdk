@@ -13,7 +13,8 @@
 %%
 %% The SDK logs through the OTP `logger' module, and it does not set a
 %% domain. To change the level of the SDK's log events, use
-%% `logger:set_application_level/2' with the `ldclient' application.
+%% `logger:set_application_level/2' with the `ldclient' application. To
+%% handle the events in your own module, see {@link ldclient_logger}.
 %%
 %% == Analytics events ==
 %%

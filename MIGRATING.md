@@ -35,7 +35,7 @@ If you upgrade from Erlang/OTP 24 and use `tls_basic_options/0`, make sure that 
 
 ### Understanding changes to logging
 
-**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different. The SDK's warnings and errors still appear by default.
+**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different. The SDK's warnings and errors still appear by default. You can also give the SDK your own logger module.
 
 #### Why this is a major version
 
@@ -207,6 +207,69 @@ A handler filter does not change the log level. To send the SDK's informational 
 #### Replacing an `error_logger` report handler
 
 If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
+
+#### Using your own logger module
+
+By default, the SDK logs each event with `logger:log/4`. To handle the SDK's log events in your own code, set the `logger` parameter of the `ldclient` application to a module that implements the `ldclient_logger` behaviour. The module exports `log/4`, which takes the same arguments as `logger:log/4`: the level, a format string, the list of format arguments, and the metadata. The metadata holds the location of the call in the SDK: `mfa`, `file` and `line`.
+
+This module adds a domain to each SDK event:
+
+```erlang
+-module(my_ldclient_logger).
+-behaviour(ldclient_logger).
+-export([log/4]).
+
+log(Level, Format, Args, Metadata) ->
+    logger:log(Level, Format, Args, Metadata#{domain => [my_app, ldclient]}).
+```
+
+```elixir
+defmodule MyApp.LDClientLogger do
+  @behaviour :ldclient_logger
+
+  @impl true
+  def log(level, format, args, metadata) do
+    :logger.log(level, format, args, Map.put(metadata, :domain, [:my_app, :ldclient]))
+  end
+end
+```
+
+The OTP default handler does not print events with this domain. To print them, add a domain filter to the default handler:
+
+```erlang
+ok = logger:add_handler_filter(default, my_app,
+    {fun logger_filters:domain/2, {log, sub, [my_app]}}).
+```
+
+The default handler of Elixir prints events with any domain.
+
+Set the module in `sys.config`:
+
+```erlang
+[{ldclient, [{logger, my_ldclient_logger}]}].
+```
+
+In Elixir, set it in `config/config.exs`:
+
+```elixir
+config :ldclient, logger: MyApp.LDClientLogger
+```
+
+You can also set it in code, at any time:
+
+```erlang
+ok = application:set_env(ldclient, logger, my_ldclient_logger).
+```
+
+```elixir
+Application.put_env(:ldclient, :logger, MyApp.LDClientLogger)
+```
+
+The SDK reads the setting for each event, so a change applies to the next event. If the module is not loaded, the SDK loads it. Before the SDK calls your module, it checks the log level of the SDK module that logs the event, as in [Showing the SDK's informational messages](#showing-the-sdks-informational-messages).
+
+The SDK calls your module in the process that logs the event. This is an SDK process, or a process of your application that calls the SDK, for example to evaluate a flag. Keep the function short, and do not call the SDK from it: an SDK call can log an event, and the SDK then calls your module again.
+
+If your module raises an exception, the SDK logs the event and an error about the exception with `logger:log/4`, and continues. If the value is not a module that exports `log/4`, the SDK logs with `logger:log/4`. When the `ldclient` application starts with such a value, the SDK logs a warning.
 
 ### Understanding changes to `start_instance` return values
 
