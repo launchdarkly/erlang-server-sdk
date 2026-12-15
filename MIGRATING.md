@@ -357,7 +357,7 @@ end
 
 In 4.0, the supervisor of an instance starts the feature store, the update processor and the event processes each time it starts. After a restart, the instance loads its flags again and gets updates.
 
-If the update processor of an instance fails again and again, the SDK stops it after 10 failures in an hour, and does not start it again. The instance keeps its feature store and its event processes, but it does not get flag updates. To start the update processor again, stop the instance and start it.
+If the update processor of an instance fails again and again, the SDK stops it after more than 10 failures in an hour, and does not start it again. The instance keeps its feature store and its event processes, but it does not get flag updates. To start the update processor again, stop the instance and start it.
 
 ### Understanding changes to custom feature stores
 

@@ -16,7 +16,8 @@ all() ->
         failed_store_terminate_completes_the_stop,
         killed_instance_supervisor_restarts_the_whole_instance,
         instance_supervisor_restart_after_its_intensity_restarts_the_whole_instance,
-        failing_update_processor_stops_without_a_restart_of_the_instance
+        failing_update_processor_stops_without_a_restart_of_the_instance,
+        store_name_of_another_instance_fails_the_start_at_once
     ].
 
 init_per_suite(Config) ->
@@ -349,3 +350,17 @@ failing_update_processor_stops_without_a_restart_of_the_instance(_) ->
     ok = ldclient:stop_instance(Tag),
     ok = assert_free(Tag),
     true = lists:keymember(ldclient, 1, application:which_applications()).
+
+%% A store process of another instance holds a name that the store of this
+%% instance needs. That process is not left from a killed supervisor, so the
+%% start fails at once, and does not wait in ldclient_sup.
+store_name_of_another_instance_fails_the_start_at_once(_) ->
+    Options = instance_options(#{feature_store => ldclient_storage_fixed_name}),
+    ok = ldclient:start_instance("sdk-key", first_named_tag, Options),
+    T0 = erlang:monotonic_time(millisecond),
+    {error, start_failed, _} = ldclient:start_instance("sdk-key", second_named_tag, Options),
+    Elapsed = erlang:monotonic_time(millisecond) - T0,
+    true = Elapsed < 1000,
+    ok = assert_free(second_named_tag),
+    true = is_pid(whereis(sup_name(first_named_tag))),
+    ok = ldclient:stop_instance(first_named_tag).

@@ -7,12 +7,14 @@
 %% the feature store, the update processor and the event processes. Thus a
 %% restart of the supervisor starts the whole instance again.
 %%
-%% The strategy is `rest_for_one'. The update processor writes to the store,
-%% and a restarted store can be empty. So when a store process exits, the
-%% update processor restarts too, and loads all flags again. The event
-%% processes are last, so an exit of an event process restarts only the event
-%% processes. A store or update processor exit also restarts the event
-%% processes, and the events that they buffer are lost.
+%% The strategy is `rest_for_one'. When a child of this supervisor exits, the
+%% supervisor starts it again, and also the children after it. The update
+%% processor writes to the store, and a restarted store can be empty. So a
+%% restart of a store child also restarts the update processor, which loads
+%% all flags again. The event supervisor is last, so its exit restarts only
+%% the event processes. A restart of a store child or of the update
+%% supervisor also restarts the event processes, and the events that they
+%% buffer are lost.
 %%
 %% The update supervisor is `transient'. If the update processor exits too
 %% often, the update supervisor stops with reason `shutdown', and this
@@ -86,12 +88,14 @@ start_link(Tag) ->
 %% again. Each wait is in ldclient_sup, so it delays other starts and stops.
 %% Without the wait, ldclient_sup tries the restart again at once, and it can
 %% use all of its restarts in a few milliseconds and stop the application.
+%% The start waits only for a process whose parent is dead. A process with a
+%% live parent, for example a child of another instance, does not exit soon.
 -spec start_link(Tag :: atom(), Attempts :: pos_integer()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag, Attempts) ->
     case supervisor:start_link({local, name(Tag)}, ?MODULE, Tag) of
         {error, Reason} = Error when Attempts > 1 ->
-            case name_holder(Reason) of
+            case orphan(Reason) of
                 {ok, Pid} ->
                     ok = wait_for_exit(Pid),
                     start_link(Tag, Attempts - 1);
@@ -123,16 +127,28 @@ init(Tag) ->
 %% Internal functions
 %%===================================================================
 
-%% @doc Find the process that holds a name that a child needs
+%% @doc Find the process that holds a name that a child needs, if the parent
+%% of that process is dead
 %% @private
 %%
 %% @end
--spec name_holder(Reason :: term()) -> {ok, pid()} | error.
-name_holder({already_started, Pid}) when is_pid(Pid) ->
-    {ok, Pid};
-name_holder({shutdown, {failed_to_start_child, _Id, Reason}}) ->
-    name_holder(Reason);
-name_holder(_Reason) ->
+-spec orphan(Reason :: term()) -> {ok, pid()} | error.
+orphan({already_started, Pid}) when is_pid(Pid) ->
+    case process_info(Pid, parent) of
+        {parent, Parent} when is_pid(Parent) ->
+            case is_process_alive(Parent) of
+                false -> {ok, Pid};
+                true -> error
+            end;
+        undefined ->
+            %% The process exited, so the start can try again.
+            {ok, Pid};
+        {parent, undefined} ->
+            error
+    end;
+orphan({shutdown, {failed_to_start_child, _Id, Reason}}) ->
+    orphan(Reason);
+orphan(_Reason) ->
     error.
 
 -spec wait_for_exit(Pid :: pid()) -> ok.
