@@ -1260,6 +1260,7 @@ non_integer_status_codes_are_not_reported(_) ->
 %% While ldclient_sup is restarting an instance whose event server cannot
 %% start, start_instance for the same tag reports it as already started and
 %% leaves its settings alone, so the instance recovers once the cause clears.
+%% During a restart attempt, the result holds the supervisor that starts.
 %% Kept last: it spends a few of ldclient_sup's restarts.
 start_instance_during_a_restart_keeps_the_instance(_) ->
     Tag = restarting_instance,
@@ -1282,7 +1283,7 @@ start_instance_during_a_restart_keeps_the_instance(_) ->
         %% The cause of the failures is gone.
         ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, false),
         ok = ldclient_event_dispatch_controlled:set(Tag, init_delay_ms, 0),
-        {error, already_started, restarting} = Result,
+        {error, already_started, _} = Result,
         true = lists:member(Tag, ldclient_config:get_registered_tags()),
         %% Recovered: the event server is up and has opened its gate.
         wait_until(fun() -> is_pid(whereis(ServerName)) andalso gate_open(Tag, 1000) end, 500),

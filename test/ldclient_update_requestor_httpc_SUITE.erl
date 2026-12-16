@@ -66,10 +66,12 @@ all() ->
     ].
 
 init_per_suite(Config) ->
+    %% Config registration needs the settings table of the application.
+    {ok, _} = application:ensure_all_started(ldclient),
     Config.
 
 end_per_suite(_) ->
-    ok.
+    ok = application:stop(ldclient).
 
 init_per_testcase(_, Config) ->
     {ok, _} = bookish_spork:start_server(),
@@ -86,6 +88,7 @@ init_per_testcase(_, Config) ->
     Config.
 
 end_per_testcase(_, _Config) ->
+    lists:foreach(fun ldclient_config:unregister/1, [default, custom, other_instance]),
     bookish_spork:stop_server().
 
 %%====================================================================

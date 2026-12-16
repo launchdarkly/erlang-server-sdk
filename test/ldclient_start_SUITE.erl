@@ -10,8 +10,20 @@
 all() ->
     [
         test_already_running_client,
+        start_for_a_running_tag_keeps_its_settings,
+        start_during_a_start_returns_already_started,
+        start_during_a_failing_start_leaves_a_free_tag,
+        concurrent_starts_for_different_tags_keep_both_settings,
+        failed_start_keeps_the_settings_of_a_concurrent_start,
+        stop_during_a_start_stops_the_started_instance,
+        start_during_a_stop_returns_already_started,
+        start_for_a_restarting_tag_keeps_its_settings,
+        stop_for_a_tag_without_an_instance_returns_not_found,
         store_processes_run_in_the_instance_tree,
         linked_process_of_a_store_does_not_stop_shared_processes,
+        caller_killed_during_a_start_completes_the_start,
+        caller_killed_during_a_stop_completes_the_stop,
+        stop_all_skips_a_tag_whose_start_fails,
         start_that_fails_in_the_instance_supervisor_leaves_a_free_tag,
         failed_store_terminate_completes_the_stop,
         killed_instance_supervisor_restarts_the_whole_instance,
@@ -28,7 +40,7 @@ end_per_suite(_) ->
     ok = application:stop(ldclient).
 
 init_per_testcase(_, Config) ->
-    ldclient:start_instance("", instance_options(#{})),
+    ok = ldclient:start_instance("", instance_options(#{})),
     Config.
 
 end_per_testcase(_, _Config) ->
@@ -75,6 +87,33 @@ await_store(Message, Tag) ->
     after 5000 ->
         ct:fail("The feature store of ~p did not send ~p", [Tag, Message])
     end.
+
+%% Wait until the message queue of ldclient_sup holds a call whose request
+%% matches Fun. ldclient_sup runs the start or stop that a gate holds, so the
+%% call waits in the queue.
+wait_until_queued(Fun) ->
+    wait_until_queued(Fun, 1000).
+
+wait_until_queued(_Fun, 0) ->
+    ct:fail("ldclient_sup has no matching call in its queue");
+wait_until_queued(Fun, Retries) ->
+    {messages, Messages} = process_info(whereis(ldclient_sup), messages),
+    case [Request || {'$gen_call', _From, Request} <- Messages, Fun(Request)] of
+        [_ | _] ->
+            ok;
+        [] ->
+            timer:sleep(5),
+            wait_until_queued(Fun, Retries - 1)
+    end.
+
+%% A start with a testdata data source first adds the test data server, so
+%% the first call of the start can have another child spec.
+is_start() ->
+    fun({start_child, _}) -> true; (_) -> false end.
+
+is_stop_of(Tag) ->
+    Id = sup_name(Tag),
+    fun({terminate_child, ChildId}) -> ChildId =:= Id; (_) -> false end.
 
 %% The tag has no settings, no states and no instance supervisor.
 assert_free(Tag) ->
@@ -138,6 +177,168 @@ wait_for_variation(Tag, Value) ->
 test_already_running_client(_) ->
     {error, already_started, _} = ldclient:start_instance("", instance_options(#{})).
 
+%% A start for a running tag returns the running instance and does not
+%% change the settings of that instance.
+start_for_a_running_tag_keeps_its_settings(_) ->
+    InstanceId = ldclient_config:get_value(default, instance_id),
+    {error, already_started, Pid} =
+        ldclient:start_instance("other-sdk-key", instance_options(#{offline => true})),
+    Pid = whereis(ldclient_instance_default),
+    "" = ldclient_config:get_value(default, sdk_key),
+    InstanceId = ldclient_config:get_value(default, instance_id),
+    false = ldclient:is_offline(default).
+
+%% A start waits in the init of its feature store. A second start for the
+%% same tag returns at once with the instance supervisor that starts. The
+%% second start does not change the settings, and the first start succeeds.
+start_during_a_start_returns_already_started(_) ->
+    Tag = twice_started_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        First = start_async(Tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        {error, already_started, Pid} =
+            ldclient:start_instance("second-sdk-key", Tag, instance_options(#{offline => true})),
+        Pid = whereis(sup_name(Tag)),
+        Init ! {release, ok},
+        ok = await(First),
+        Pid = whereis(sup_name(Tag)),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        false = ldclient:is_offline(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A second start for a tag returns at once while the first start of the
+%% tag waits. Then the first start fails. It removes its own settings and
+%% states, so the tag is free and can start again.
+start_during_a_failing_start_leaves_a_free_tag(_) ->
+    Tag = failing_twice_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        First = start_async(Tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        {error, already_started, _} = ldclient:start_instance("second-sdk-key", Tag, instance_options(#{})),
+        Init ! {release, fail},
+        {error, start_failed, _} = await(First),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("third-sdk-key", Tag, instance_options(#{})),
+        "third-sdk-key" = ldclient_config:get_value(Tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% Two starts for different tags keep the settings of both instances. The
+%% first start waits in ldclient_sup, in the init of its feature store. The
+%% second start writes its settings and waits for ldclient_sup.
+concurrent_starts_for_different_tags_keep_both_settings(_) ->
+    ok = ldclient_storage_gated:set_gate(first_tag, init, self()),
+    try
+        First = start_async(first_tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, first_tag),
+        Second = start_async(second_tag, "second-sdk-key", instance_options(#{})),
+        ok = wait_until_queued(is_start()),
+        "second-sdk-key" = ldclient_config:get_value(second_tag, sdk_key),
+        Init ! {release, ok},
+        ok = await(First),
+        ok = await(Second),
+        "first-sdk-key" = ldclient_config:get_value(first_tag, sdk_key),
+        "second-sdk-key" = ldclient_config:get_value(second_tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(first_tag)
+    end.
+
+%% A start fails while a start for another tag waits for ldclient_sup. The
+%% failure does not remove the settings of the other start, which succeeds.
+failed_start_keeps_the_settings_of_a_concurrent_start(_) ->
+    ok = ldclient_storage_gated:set_gate(failed_tag, init, self()),
+    try
+        Failed = start_async(failed_tag, "failed-sdk-key", store_options()),
+        Init = await_store(store_init, failed_tag),
+        Other = start_async(other_tag, "other-sdk-key", instance_options(#{})),
+        ok = wait_until_queued(is_start()),
+        Init ! {release, fail},
+        {error, start_failed, _} = await(Failed),
+        ok = await(Other),
+        ok = assert_free(failed_tag),
+        "other-sdk-key" = ldclient_config:get_value(other_tag, sdk_key),
+        "" = ldclient_config:get_value(default, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(failed_tag)
+    end.
+
+%% A stop for a tag whose start waits in ldclient_sup waits for ldclient_sup
+%% too. Then it stops the started instance, and the tag can start again.
+stop_during_a_start_stops_the_started_instance(_) ->
+    Tag = stopped_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        Starter = start_async(Tag, "sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        ok = wait_until_queued(is_stop_of(Tag)),
+        Init ! {release, ok},
+        ok = await(Starter),
+        ok = await(Stopper),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("sdk-key", Tag, instance_options(#{})),
+        ok = ldclient:stop_instance(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start for a tag whose stop waits in the terminate of its feature store
+%% returns at once and does not change the settings. After the stop, the tag
+%% is free and a new start succeeds.
+start_during_a_stop_returns_already_started(_) ->
+    Tag = restarted_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, store_options()),
+    OldPid = whereis(sup_name(Tag)),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+    try
+        Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        Terminate = await_store(store_terminate, Tag),
+        {error, already_started, OldPid} = ldclient:start_instance("second-sdk-key", Tag, instance_options(#{})),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        Terminate ! {release, ok},
+        ok = await(Stopper),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("second-sdk-key", Tag, instance_options(#{})),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% A start for a tag whose instance supervisor waits for a restart returns
+%% `restarting', and does not change the settings of that instance. The test
+%% suspends ldclient_sup, so the restart waits until the test resumes it.
+start_for_a_restarting_tag_keeps_its_settings(_) ->
+    Tag = restarting_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, instance_options(#{})),
+    OldPid = whereis(sup_name(Tag)),
+    ok = sys:suspend(ldclient_sup),
+    Result =
+        try
+            Ref = erlang:monitor(process, OldPid),
+            exit(OldPid, kill),
+            receive {'DOWN', Ref, process, OldPid, killed} -> ok end,
+            ldclient:start_instance("second-sdk-key", Tag, instance_options(#{offline => true}))
+        after
+            ok = sys:resume(ldclient_sup)
+        end,
+    {error, already_started, restarting} = Result,
+    "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+    false = ldclient:is_offline(Tag),
+    _ = wait_until_restarted(Tag, OldPid),
+    ok = ldclient:stop_instance(Tag),
+    ok = assert_free(Tag).
+
+%% A stop for a tag without an instance returns an error and changes
+%% nothing.
+stop_for_a_tag_without_an_instance_returns_not_found(_) ->
+    {error, not_found, never_started_tag} = ldclient:stop_instance(never_started_tag),
+    "" = ldclient_config:get_value(default, sdk_key).
+
 %% The processes of a feature store are children of the instance supervisor.
 %% They do not run in the process that calls start or stop.
 store_processes_run_in_the_instance_tree(_) ->
@@ -193,6 +394,72 @@ linked_store_round(Tag) ->
     _ = supervisor:which_children(InstanceSup),
     InstanceSup = whereis(sup_name(Tag)),
     ok = ldclient:stop_instance(Tag).
+
+%% The process that calls start exits while the start waits in the init of
+%% the feature store. The start runs in another process, so it completes.
+%% The instance runs with the settings of that start, and a stop frees the
+%% tag.
+caller_killed_during_a_start_completes_the_start(_) ->
+    Tag = killed_start_tag,
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        {StarterPid, _} = Starter = start_async(Tag, "first-sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        exit(StarterPid, kill),
+        {crashed, killed} = await(Starter),
+        Init ! {release, ok},
+        wait_until(fun() -> lists:member(ldclient_event_sup, running_children(Tag)) end, 300),
+        "first-sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+        ok = ldclient:stop_instance(Tag),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("second-sdk-key", Tag, instance_options(#{})),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% The process that calls stop exits while the stop waits in the terminate
+%% of the feature store. The stop runs in another process, so it completes,
+%% and the tag is free.
+caller_killed_during_a_stop_completes_the_stop(_) ->
+    Tag = killed_stop_tag,
+    ok = ldclient:start_instance("first-sdk-key", Tag, store_options()),
+    ok = ldclient_storage_gated:set_gate(Tag, terminate, self()),
+    try
+        {StopperPid, _} = Stopper = async(fun() -> ldclient:stop_instance(Tag) end),
+        Terminate = await_store(store_terminate, Tag),
+        exit(StopperPid, kill),
+        {crashed, killed} = await(Stopper),
+        Terminate ! {release, ok},
+        wait_until(fun() -> not lists:member(Tag, ldclient_config:get_registered_tags()) end, 300),
+        ok = assert_free(Tag),
+        ok = ldclient:start_instance("second-sdk-key", Tag, store_options()),
+        "second-sdk-key" = ldclient_config:get_value(Tag, sdk_key)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
+
+%% stop_all reads the tags that have settings, and a start of one tag is in
+%% progress. The stop of that tag waits for ldclient_sup, which runs the
+%% start. The start fails and removes its settings, so the stop finds no
+%% instance and stop_all continues.
+stop_all_skips_a_tag_whose_start_fails(_) ->
+    Tag = failing_tag,
+    ok = ldclient:stop_instance(default),
+    ok = ldclient_storage_gated:set_gate(Tag, init, self()),
+    try
+        Starter = start_async(Tag, "sdk-key", store_options()),
+        Init = await_store(store_init, Tag),
+        [Tag] = ldclient_config:get_registered_tags(),
+        StopAll = async(fun() -> ldclient:stop_all_instances() end),
+        ok = wait_until_queued(is_stop_of(Tag)),
+        Init ! {release, fail},
+        {error, start_failed, _} = await(Starter),
+        ok = await(StopAll),
+        ok = assert_free(Tag)
+    after
+        ldclient_storage_gated:clear_gates(Tag)
+    end.
 
 %% A start that fails in the init of the instance supervisor leaves no part
 %% of the instance. A data source that is not an atom makes the init fail,

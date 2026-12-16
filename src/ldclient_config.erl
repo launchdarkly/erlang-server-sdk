@@ -2,6 +2,11 @@
 %% @doc `ldclient_config' module
 %%
 %% Acts as a storage interface for SDK client instance settings.
+%%
+%% The settings of each instance are a row in an ETS table. The key of the
+%% row is the instance tag. The ldclient application creates the table when
+%% it starts, and the table exists until the application stops. Reads do not
+%% call a process.
 %% @end
 %%-------------------------------------------------------------------
 
@@ -14,8 +19,10 @@
 -export([parse_options/2]).
 -export([get_registered_tags/0]).
 -export([get_value/2]).
+-export([get_registered_settings/1]).
 -export([register/2]).
 -export([unregister/1]).
+-export([unregister/2]).
 -export([get_user_agent/0]).
 -export([get_event_schema/0]).
 -export([tls_basic_linux_options/0]).
@@ -125,6 +132,7 @@
 
 -export_type([private_attributes/0]).
 -export_type([http_options/0]).
+-export_type([instance/0]).
 
 %% Constants
 -define(DEFAULT_BASE_URI, "https://sdk.launchdarkly.com").
@@ -178,6 +186,9 @@
 
 -define(APPLICATION_DEFAULT_OPTIONS, undefined).
 
+%% The ETS table that holds the settings of each instance.
+-define(SETTINGS_TABLE, ldclient_instance_settings).
+
 -define(MAX_SUPPORTED_TLS_VERSION, 'tlsv1.3').
 -define(SUPPORTED_TLS_VERSIONS, ['tlsv1.2', 'tlsv1.3']).
 
@@ -185,14 +196,17 @@
 %% API
 %%===================================================================
 
-%% @doc Initialize settings environment map
+%% @doc Create the tables for instance settings and states
 %%
-%% Initializes an empty map for instance settings in application environment.
+%% The process that calls this function owns the tables. The ldclient
+%% application calls it from its start function. That process exists until
+%% the application stops, after the supervision tree has stopped.
 %% @end
 -spec init() -> ok.
 init() ->
     ok = ldclient_update_processor_state:init(),
-    application:set_env(ldclient, instances, #{}).
+    _ = ets:new(?SETTINGS_TABLE, [set, public, named_table, {read_concurrency, true}]),
+    ok.
 
 %% @doc Parses given map of options
 %% @private
@@ -298,36 +312,72 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% @end
 -spec get_registered_tags() -> [atom()].
 get_registered_tags() ->
-    maps:keys(get_all()).
+    ets:select(?SETTINGS_TABLE, [{{'$1', '_'}, [], ['$1']}]).
 
-%% @doc Gets application environment variable value
+%% @doc Get a setting of an instance
 %%
-%% This is a convenience function to retrieve application environment variables
-%% in one place. `Tag' is the instance tag. `Key' is the key of the
-%% configuration option.
+%% `Tag' is the instance tag. `Key' is the key of the setting. The call reads
+%% the settings table and does not call a process. A tag that has no settings
+%% raises `{badkey, Tag}'.
 %% @end
 -spec get_value(Tag :: atom(), Key :: atom()) -> undefined | term().
 get_value(Tag, Key) when is_atom(Tag), is_atom(Key) ->
-    {ok, Instances} = application:get_env(ldclient, instances),
-    InstanceSettings = maps:get(Tag, Instances),
-    maps:get(Key, InstanceSettings).
+    case ets:lookup(?SETTINGS_TABLE, Tag) of
+        [{Tag, Settings}] -> maps:get(Key, Settings);
+        [] -> erlang:error({badkey, Tag})
+    end.
+
+%% @doc Get all settings of a tag
+%%
+%% @end
+-spec get_registered_settings(Tag :: atom()) -> {ok, instance()} | error.
+get_registered_settings(Tag) when is_atom(Tag) ->
+    case ets:lookup(?SETTINGS_TABLE, Tag) of
+        [{Tag, Settings}] -> {ok, Settings};
+        [] -> error
+    end.
 
 %% @doc Register settings for a new client instance
 %%
+%% Writes the settings only if the tag has no settings. Otherwise returns
+%% `{error, already_registered}' and does not change the settings of the tag.
+%% If the ldclient application is not running, the call exits with
+%% `{noproc, {ldclient_config, {register, Tag}}}'.
 %% @end
--spec register(Tag :: atom(), Settings :: instance()) -> ok.
+-spec register(Tag :: atom(), Settings :: instance()) -> ok | {error, already_registered}.
 register(Tag, Settings) when is_atom(Tag), is_map(Settings) ->
-    Instances = get_all(),
-    NewInstances = Instances#{Tag => Settings},
-    application:set_env(ldclient, instances, NewInstances).
+    %% A badarg error from ets would hold the settings in its stack trace.
+    %% The settings hold the SDK key, so the exit reason names only the tag.
+    Inserted =
+        try
+            ets:insert_new(?SETTINGS_TABLE, {Tag, Settings})
+        catch
+            error:badarg -> exit({noproc, {?MODULE, {register, Tag}}})
+        end,
+    case Inserted of
+        true -> ok;
+        false -> {error, already_registered}
+    end.
 
 %% @doc Unregister settings for a client instance
 %%
 %% @end
 -spec unregister(Tag :: atom()) -> ok.
 unregister(Tag) when is_atom(Tag) ->
-    NewInstances = maps:remove(Tag, get_all()),
-    application:set_env(ldclient, instances, NewInstances).
+    true = ets:delete(?SETTINGS_TABLE, Tag),
+    ok.
+
+%% @doc Unregister the settings of a client instance, only if they are the
+%% given settings
+%%
+%% A start uses this function to remove the settings that it wrote, and no
+%% settings that another start wrote. Each start writes a new instance id in
+%% its settings, so the settings of two starts are never equal.
+%% @end
+-spec unregister(Tag :: atom(), Settings :: instance()) -> ok.
+unregister(Tag, Settings) when is_atom(Tag), is_map(Settings) ->
+    true = ets:delete_object(?SETTINGS_TABLE, {Tag, Settings}),
+    ok.
 
 -spec get_user_agent() -> string().
 get_user_agent() ->
@@ -444,11 +494,6 @@ parse_http_options(HttpOptionsMap) ->
         connect_timeout => ConnectTimeout,
         custom_headers => CustomHeaders
     }.
-
--spec get_all() -> #{Tag :: atom() => instance()}.
-get_all() ->
-    {ok, Instances} = application:get_env(ldclient, instances),
-    Instances.
 
 -spec get_suites(TlsVersion :: ssl:protocol_version()) -> ssl:ciphers().
 get_suites(TlsVersion) ->

@@ -99,6 +99,8 @@ init_per_testcase(_, Config) ->
     Config.
 
 end_per_testcase(_, _Config) ->
+    lists:foreach(fun ldclient_config:unregister/1,
+        [default, custom, tls, slow_endpoint, noread, noread_tls]),
     bookish_spork:stop_server().
 
 %%====================================================================
