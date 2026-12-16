@@ -374,7 +374,7 @@ A store module that exports `init/3` and `terminate/1`, and not `child_specs/1`,
 `child_specs(Tag)` returns a list of child specs. Each time the supervisor of the instance starts, it calls `child_specs/1`, and starts these children before the update processor and the event processes. Move the work of `init/3` to these children, and the work of `terminate/1` to their `terminate` callbacks:
 
 - When the children have started, the `features` and `segments` buckets must be reachable.
-- A child must start quickly. The SDK starts the instances of all tags one at a time. Connect to a database after the start, for example in `handle_continue/2`.
+- A child must start quickly. One SDK supervisor starts, stops and restarts the instances of all tags, one at a time. When a child starts as part of the start or restart of an instance, the starts, stops and restarts of all other tags wait until its `init` returns. Connect to a database after the start, for example in `handle_continue/2`, or connect on the first request.
 - A worker that cleans up must trap exits. Otherwise the SDK does not run its `terminate` callback when it stops the instance.
 - The child ids must be unique, and must not be `ldclient_update_sup` or `ldclient_event_sup`.
 - A child can read the options of the instance with `ldclient_config:get_value/2`.

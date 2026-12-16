@@ -30,8 +30,10 @@
 %%
 %% Rules for the children:
 %%
-%% - A child must start quickly. The SDK starts the instances of all tags one
-%%   at a time, so a slow start delays the starts and stops of other tags.
+%% - A child must start quickly. One SDK supervisor, `ldclient_sup', starts,
+%%   stops and restarts the instances of all tags, one at a time. When a
+%%   child starts as part of the start or restart of an instance, the starts,
+%%   stops and restarts of all other tags wait until its `init' returns.
 %%   Connect to a database after the start, for example in
 %%   `handle_continue/2', or connect on the first request.
 %% - Clean up in the `terminate' callbacks of the children. The SDK stops an
