@@ -351,6 +351,62 @@ case :ldclient.start_instance(sdk_key, tag, options) do
 end
 ```
 
+### Understanding changes to instance restarts
+
+**In 4.0, a restart of an instance starts all parts of the instance again.** In 3.x, when the supervisor of an instance restarted, the new supervisor had no feature store and no update processor. Evaluations then returned the default value, flag updates did not arrive, and `ldclient:initialized/1` could still return `true`. If the supervisor was killed, the restart could fail, and the ldclient application could stop.
+
+In 4.0, the supervisor of an instance starts the feature store, the update processor and the event processes each time it starts. After a restart, the instance loads its flags again and gets updates.
+
+If the update processor of an instance fails again and again, the SDK stops it after 10 failures in an hour, and does not start it again. The instance keeps its feature store and its event processes, but it does not get flag updates. To start the update processor again, stop the instance and start it.
+
+### Understanding changes to custom feature stores
+
+**In 4.0, a custom feature store gives the SDK the specs of its processes, and the SDK supervises them.** This affects you only if you set the `feature_store` option to your own module that implements the `ldclient_storage_engine` behaviour.
+
+In 3.x, the SDK called `init/3` of the store in the process that called `start_instance`, and `terminate/1` in the process that called `stop_instance`. In 4.0, the behaviour has no `init/3` and no `terminate/1` callbacks. It has a new callback, `child_specs/1`. The read and write callbacks do not change.
+
+#### Why this is a major version
+
+A store module that exports `init/3` and `terminate/1`, and not `child_specs/1`, does not start in 4.0. The SDK does not call `init/3` and `terminate/1`.
+
+#### Moving a store to `child_specs/1`
+
+`child_specs(Tag)` returns a list of child specs. Each time the supervisor of the instance starts, it calls `child_specs/1`, and starts these children before the update processor and the event processes. Move the work of `init/3` to these children, and the work of `terminate/1` to their `terminate` callbacks:
+
+- When the children have started, the `features` and `segments` buckets must be reachable.
+- A child must start quickly. The SDK starts the instances of all tags one at a time. Connect to a database after the start, for example in `handle_continue/2`.
+- A worker that cleans up must trap exits. Otherwise the SDK does not run its `terminate` callback when it stops the instance.
+- The child ids must be unique, and must not be `ldclient_update_sup` or `ldclient_event_sup`.
+- A child can read the options of the instance with `ldclient_config:get_value/2`.
+
+In 3.x:
+
+```erlang
+init(SupRef, Tag, _Options) ->
+    {ok, _} = supervisor:start_child(SupRef, #{id => my_store, start => {my_store_server, start_link, [Tag]}}),
+    ok.
+
+terminate(Tag) ->
+    my_store_server:stop(Tag).
+```
+
+In 4.0:
+
+```erlang
+child_specs(Tag) ->
+    [#{id => my_store, start => {my_store_server, start_link, [Tag]}}].
+```
+
+In Elixir, the same callback returns a list of child specs:
+
+```elixir
+def child_specs(tag) do
+  [%{id: :my_store, start: {MyStoreServer, :start_link, [tag]}}]
+end
+```
+
+If a store process exits, the SDK restarts it, and then the update processor, so the update processor loads all flags into the new store. If the store processes exit more than 10 times in 60 seconds, the SDK restarts the whole instance.
+
 ### Understanding changes to contexts
 
 **Version 4.0 accepts only contexts.** Version 3.x also accepted users in the legacy user format: the maps of the `ldclient_user` module, and any other map that has no `kind`. Version 4.0 removes the `ldclient_user` module and `ldclient_context:new_from_user/1`. A map without a `kind` is not a valid context.
