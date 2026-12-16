@@ -10,7 +10,7 @@
 
 -behaviour(ldclient_event_dispatch).
 
--export([init/2, send/4, stop/1]).
+-export([init/2, send/5, stop/1]).
 -export([set/3, reset/1]).
 
 -define(KEYS, [init_fail, init_delay_ms, send_delay_ms, send_result]).
@@ -33,9 +33,11 @@ init(Tag, _SdkKey) ->
         false -> #{tag => Tag}
     end.
 
--spec send(State :: any(), OutputEvents :: binary(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-spec send(State :: any(), Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
     ldclient_event_dispatch:send_result().
-send(#{tag := Tag}, OutputEvents, PayloadId, _Uri) ->
+send(#{tag := Tag}, Body, Headers, PayloadId, _Uri) ->
+    OutputEvents = ldclient_event_dispatch_test:decode_body(Body, Headers),
     timer:sleep(get(Tag, send_delay_ms, 0)),
     ldclient_test_events ! {OutputEvents, PayloadId},
     get(Tag, send_result, {ok, 0}).

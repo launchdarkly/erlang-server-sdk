@@ -31,10 +31,10 @@
 %%       variation index, or `null').</li>
 %%   <li>`[ldclient, events, flush]' - the SDK delivered or discarded a batch
 %%       of events. Measurements: `count' (events in the batch), `size' (bytes
-%%       of the JSON payload) and `duration' (the time to deliver the batch,
-%%       retries included). Metadata: `outcome' (`succeeded' or `failed') and,
-%%       after an HTTP error response, `status_code'. The SDK does not send a
-%%       `failed' batch again.</li>
+%%       of the JSON payload, before compression) and `duration' (the time to
+%%       deliver the batch, retries included). Metadata: `outcome' (`succeeded'
+%%       or `failed') and, after an HTTP error response, `status_code'. The
+%%       SDK does not send a `failed' batch again.</li>
 %%   <li>`[ldclient, events, published]' - the SDK delivered a batch of
 %%       events. Measurement: `count'.</li>
 %%   <li>`[ldclient, events, send_error]' - an attempt to deliver a batch

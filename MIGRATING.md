@@ -435,6 +435,44 @@ end
 
 The `ldclient` functions now have the type `ldclient_context:context()` for the context argument. If you run Dialyzer, it can report a call that passes a map without a `kind`. It reports the call only when it can see that the map has no `kind`, for example a map that your code builds. It does not report a map that comes from external data.
 
+### Understanding changes to event compression
+
+**Version 4.0 compresses analytics event payloads with gzip by default.** Version 3.x sent them uncompressed. In 4.0, the SDK sends each payload with the `Content-Encoding: gzip` header. The events in the payload do not change.
+
+A compressed payload is much smaller than the JSON, so the SDK uses less network bandwidth to send events. The `size` measurement of the `[ldclient, events, flush]` telemetry event is still the size of the JSON before compression.
+
+#### Why this is a major version
+
+Relay Proxy versions before 8.9 cannot accept compressed events. If your application sends events through one of these versions, the events do not reach LaunchDarkly. These versions answer with success before they read the payload, so the SDK reports the events as delivered while they are lost. Because the new default can stop event delivery for some applications, the change is in a major version.
+
+#### Using the Relay Proxy
+
+If your application sends events through the Relay Proxy, turn off event compression. This is necessary for Relay Proxy versions before 8.9. Relay Proxy 8.9 and later accept compressed events, but they decompress each payload and compress it again. This uses CPU in your application and in the Relay Proxy, and saves little bandwidth on the network between them.
+
+#### Turning off event compression
+
+Set the `compress_events` option to `false` when you start the client:
+
+```erlang
+ldclient:start_instance("sdk-key", #{
+    events_uri => "https://relay.example.com",
+    compress_events => false
+}).
+```
+
+```elixir
+:ldclient.start_instance(~c"sdk-key", %{
+  events_uri: ~c"https://relay.example.com",
+  compress_events: false
+})
+```
+
+The option applies only to the instance that you start with it. For a named instance, pass the options to `ldclient:start_instance/3`.
+
+#### Removing the `events_dispatcher` option
+
+Version 4.0 removes the `events_dispatcher` option. The option was only for the tests of the SDK, and the documentation did not describe it. The SDK ignores the option and always sends events with its own HTTP client. If your application sets the option, remove it.
+
 ### Understanding the new telemetry events
 
 **Version 4.0 emits [telemetry](https://hexdocs.pm/telemetry/) events for flag evaluations and for the delivery of analytics events.** The SDK now depends on the `telemetry` library (`~> 1.0`), so your build gets it with the SDK.
