@@ -53,7 +53,7 @@ variation_emits_stop_event(_) ->
     _ = ldclient_testdata:update(ldclient_flagbuilder:on(true, Flag)),
     HandlerId = attach(),
     try
-        _ = ldclient:variation(<<"flag1">>, ldclient_user:new(<<"user">>), false),
+        _ = ldclient:variation(<<"flag1">>, ldclient_context:new(<<"user">>), false),
         assert_stop_event(<<"flag1">>)
     after
         telemetry:detach(HandlerId)
@@ -64,7 +64,7 @@ variation_detail_emits_stop_event(_) ->
     _ = ldclient_testdata:update(ldclient_flagbuilder:on(true, Flag)),
     HandlerId = attach(),
     try
-        _ = ldclient:variation_detail(<<"flag2">>, ldclient_user:new(<<"user">>), false),
+        _ = ldclient:variation_detail(<<"flag2">>, ldclient_context:new(<<"user">>), false),
         assert_stop_event(<<"flag2">>)
     after
         telemetry:detach(HandlerId)

@@ -21,7 +21,10 @@
     custom_logger_is_loaded_when_needed/1,
     raising_logger_does_not_stop_sdk_processes/1,
     invalid_logger_setting_uses_the_default/1,
-    invalid_logger_setting_logs_a_warning_at_start/1
+    invalid_logger_setting_logs_a_warning_at_start/1,
+    invalid_context_for_an_event_logs_a_warning/1,
+    invalid_context_for_an_evaluation_logs_a_warning/1,
+    invalid_context_for_all_flags_state_logs_one_warning/1
 ]).
 
 %% logger handler callback
@@ -36,6 +39,12 @@
 -define(CAPACITY_WARNING,
     "Exceeded event queue capacity (~b) for ~p: dropped ~b events since the last flush."
     " Increase events_capacity to avoid dropping events.").
+-define(INVALID_CONTEXT_WARNING, "~p called with an invalid context (~s); the SDK does not send an event").
+-define(INVALID_CONTEXT_EVALUATION_WARNING, "Flag ~p evaluated with an invalid context (~s); returning default value").
+-define(INVALID_CONTEXT_ALL_FLAGS_STATE_WARNING,
+    "all_flags_state called with an invalid context (~s); returning an invalid state").
+-define(INVALID_CONTEXT_ALL_FLAGS_VALUES_WARNING,
+    "all_flags_state called with an invalid context (~s); returning no flag values").
 
 %%====================================================================
 %% ct functions
@@ -53,7 +62,10 @@ all() ->
         custom_logger_is_loaded_when_needed,
         raising_logger_does_not_stop_sdk_processes,
         invalid_logger_setting_uses_the_default,
-        invalid_logger_setting_logs_a_warning_at_start
+        invalid_logger_setting_logs_a_warning_at_start,
+        invalid_context_for_an_event_logs_a_warning,
+        invalid_context_for_an_evaluation_logs_a_warning,
+        invalid_context_for_all_flags_state_logs_one_warning
     ].
 
 init_per_suite(Config) ->
@@ -264,6 +276,71 @@ invalid_logger_setting_logs_a_warning_at_start(_) ->
     ok = application:start(ldclient),
     [] = [Event || {_, ldclient_logger, _} = Event <- collect_sdk_events()],
     [] = [Args || {_, {_, _, Args, #{mfa := {ldclient_logger, _, _}}}} <- forwarded_events()].
+
+%% The warning says why the context is not valid.
+invalid_context_for_an_event_logs_a_warning(_) ->
+    start_instance(),
+    %% A map without a kind is not a valid context.
+    MapWithoutKind = #{key => <<"user-key">>},
+    ok = ldclient:identify(MapWithoutKind),
+    ok = ldclient:track(<<"event-key">>, MapWithoutKind, #{}),
+    ok = ldclient:track_metric(<<"event-key">>, MapWithoutKind, #{}, 1),
+    ok = ldclient:identify(#{kind => <<"user">>, key => <<>>}),
+    [
+        {identify, <<"the context has no kind">>},
+        {track, <<"the context has no kind">>},
+        {track_metric, <<"the context has no kind">>},
+        {identify, <<"the context key is empty">>}
+    ] = [{Function, Description} ||
+        {warning, ldclient, {?INVALID_CONTEXT_WARNING, [Function, Description]}} <- collect_sdk_events()].
+
+invalid_context_for_an_evaluation_logs_a_warning(_) ->
+    start_instance(),
+    false = ldclient:variation(<<"missing-flag">>, #{key => <<"user-key">>}, false),
+    false = ldclient:variation(<<"missing-flag">>, #{kind => <<"user">>, key => <<>>}, false),
+    [
+        {<<"missing-flag">>, <<"the context has no kind">>},
+        {<<"missing-flag">>, <<"the context key is empty">>}
+    ] = [{FlagKey, Description} ||
+        {warning, ldclient_eval, {?INVALID_CONTEXT_EVALUATION_WARNING, [FlagKey, Description]}} <- collect_sdk_events()].
+
+%% For an invalid context, each all_flags_state call logs one warning that says why the context
+%% is not valid. The SDK does not evaluate the flags, so it logs no warning for each flag.
+invalid_context_for_all_flags_state_logs_one_warning(_) ->
+    start_instance(),
+    lists:foreach(fun(FlagKey) ->
+        {ok, Flag} = ldclient_testdata:flag(FlagKey),
+        ok = ldclient_testdata:update(ldclient_flagbuilder:on(true, Flag))
+    end, [<<"flag-a">>, <<"flag-b">>]),
+    #{flag_values := #{<<"flag-a">> := true, <<"flag-b">> := true}} =
+        ldclient:all_flags_state(ldclient_context:new(<<"user-key">>)),
+    Options = #{with_reasons => true, client_side_only => false},
+    _ = collect_sdk_events(),
+    Cases = [
+        {#{key => <<"user-key">>}, <<"the context has no kind">>},
+        {#{kind => <<"user">>, key => <<>>}, <<"the context key is empty">>},
+        {#{kind => <<"bad$kind">>, key => <<"user-key">>}, <<"the context kind has characters that are not allowed">>},
+        {#{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>}, <<"org">> => #{key => <<>>}},
+            <<"in the multi-context, the context key is empty">>}
+    ],
+    lists:foreach(fun({Context, Description}) ->
+        _ = ldclient:all_flags_state(Context),
+        _ = ldclient:all_flags_state(Context, default),
+        _ = ldclient:all_flags_state(Context, Options, default),
+        {[
+            {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_VALUES_WARNING, [Description]},
+            {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_VALUES_WARNING, [Description]},
+            {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_STATE_WARNING, [Description]}
+        ], Context} = {[{Module, Format, Args} || {warning, Module, {Format, Args}} <- collect_sdk_events()], Context}
+    end, Cases),
+    %% An offline client returns its result before it checks the context.
+    ok = ldclient:start_instance("", offline_instance, #{offline => true, send_events => false,
+        feature_store => ldclient_storage_map, datasource => testdata}),
+    _ = collect_sdk_events(),
+    #{flag_values := Values} = ldclient:all_flags_state(#{key => <<"user-key">>}, offline_instance),
+    0 = map_size(Values),
+    #{<<"$valid">> := false} = ldclient:all_flags_state(#{key => <<"user-key">>}, Options, offline_instance),
+    [] = [Event || {warning, _, _} = Event <- collect_sdk_events()].
 
 %%====================================================================
 %% Helpers
