@@ -91,13 +91,13 @@ flag_key_for_context(Tag, FlagKey, Context, DefaultValue) ->
     Reason :: {error, error_type()}
 ) -> result().
 unknown_flag_result(FlagKey, Context, DefaultValue, Reason) ->
-    case is_valid_context(Context) of
-        true ->
+    case ldclient_context:validate(Context) of
+        ok ->
             ok = maybe_warn_unknown_flag(FlagKey, Reason),
             Events = [ldclient_event:new_for_unknown_flag(FlagKey, Context, DefaultValue, Reason)],
             {{null, DefaultValue, Reason}, Events};
-        false ->
-            invalid_context_result(FlagKey, DefaultValue)
+        {error, Description} ->
+            invalid_context_result(FlagKey, DefaultValue, Description)
     end.
 
 -spec maybe_warn_unknown_flag(FlagKey :: ldclient_flag:key(), Reason :: {error, error_type()}) -> ok.
@@ -107,23 +107,16 @@ maybe_warn_unknown_flag(_FlagKey, _Reason) ->
     ok.
 
 %% @doc The result for an evaluation with an invalid context: the default
-%% value, the `user_not_specified' error reason, a warning, and no event.
+%% value, the `user_not_specified' error reason, a warning that says why the
+%% context is not valid, and no event.
 %% @private
 %% @end
--spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value()) -> result().
-invalid_context_result(FlagKey, DefaultValue) ->
-    ?LOG_WARNING("Flag ~p evaluated with an invalid context; returning default value", [FlagKey], #{domain => [ldclient]}),
+-spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value(),
+    Description :: binary()) -> result().
+invalid_context_result(FlagKey, DefaultValue, Description) ->
+    ?LOG_WARNING("Flag ~p evaluated with an invalid context (~s); returning default value", [FlagKey, Description],
+        #{domain => [ldclient]}),
     {{null, DefaultValue, {error, user_not_specified}}, []}.
-
-%% `ldclient_context:is_valid/2' pattern-matches on the shape of the map; a
-%% term that is not a context at all must count as invalid rather than raise.
--spec is_valid_context(Context :: term()) -> boolean().
-is_valid_context(Context) ->
-    try
-        ldclient_context:is_valid(Context, true)
-    catch _:_ ->
-        false
-    end.
 
 -spec flag_key_for_context(
     Tag :: atom(),
@@ -199,7 +192,23 @@ all_flags_state(_Context, _Options, _Tag, _, not_initialized) ->
 all_flags_state(Context, #{with_reasons := WithReason} = _Options, Tag, Offline, store_initialized) ->
     warn_all_flags_use_store_data(Tag),
     all_flags_state(Context, #{with_reasons := WithReason} = _Options, Tag, Offline, initialized);
-all_flags_state(Context, #{with_reasons := WithReason} = Options, Tag, _, initialized) ->
+all_flags_state(Context, Options, Tag, _, initialized) ->
+    case ldclient_context:validate(Context) of
+        ok ->
+            all_flags_state_for_valid_context(Context, Options, Tag);
+        {error, Description} ->
+            ?LOG_WARNING("all_flags_state called with an invalid context (~s); returning an invalid state",
+                [Description], #{domain => [ldclient]}),
+            #{<<"$valid">> => false, <<"$flagsState">> => #{}}
+    end.
+
+%% Evaluate every visible flag for a context that is valid.
+-spec all_flags_state_for_valid_context(
+    Context :: ldclient_context:context(),
+    Options :: all_flags_state_options(),
+    Tag :: atom()
+) -> map().
+all_flags_state_for_valid_context(Context, #{with_reasons := WithReason} = Options, Tag) ->
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
     AllFlags = [Flag || Flag = {_, FlagValue} <- FeatureStore:all(Tag, features), is_not_deleted(FlagValue), is_visible(FlagValue, Options)],
     EvalFun = fun({FlagKey, #{version := Version} = Flag}, #{<<"$flagsState">> := FlagsState} = Acc) ->
@@ -301,6 +310,21 @@ all_flags_eval(Context, Tag, Offline, store_initialized) ->
     warn_all_flags_use_store_data(Tag),
     all_flags_eval(Context, Tag, Offline, initialized);
 all_flags_eval(Context, Tag, online, initialized) ->
+    case ldclient_context:validate(Context) of
+        ok ->
+            all_flags_eval_for_valid_context(Context, Tag);
+        {error, Description} ->
+            ?LOG_WARNING("all_flags_state called with an invalid context (~s); returning no flag values",
+                [Description], #{domain => [ldclient]}),
+            #{flag_values => #{}}
+    end.
+
+%% Evaluate every flag for a context that is valid.
+-spec all_flags_eval_for_valid_context(
+    Context :: ldclient_context:context(),
+    Tag :: atom()
+) -> feature_flags_state().
+all_flags_eval_for_valid_context(Context, Tag) ->
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
     AllFlags = [FlagKey || {FlagKey, Flag} <- FeatureStore:all(Tag, features), is_not_deleted(Flag)],
     EvalFun = fun(FlagKey, Acc) ->
@@ -383,14 +407,14 @@ flag_recs_for_context(FlagKey, [{FlagKey, Flag} | _], Context, FeatureStore, Tag
 
 -spec flag_for_context_check_valid(ldclient_flag:flag(), ldclient_context:context(), atom(), atom(), result_value()) -> result().
 flag_for_context_check_valid(Flag, Context, FeatureStore, Tag, DefaultValue) ->
-    case ldclient_context:is_valid(Context, true) of
-        true -> flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue);
-        false -> flag_for_invalid_context(Flag, Context, DefaultValue)
+    case ldclient_context:validate(Context) of
+        ok -> flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue);
+        {error, Description} -> flag_for_invalid_context(Flag, Description, DefaultValue)
     end.
 
--spec flag_for_invalid_context(ldclient_flag:flag(), ldclient_context:context(), result_value()) -> result().
-flag_for_invalid_context(#{key := FlagKey} = _Flag, _Context, DefaultValue) ->
-    invalid_context_result(FlagKey, DefaultValue).
+-spec flag_for_invalid_context(ldclient_flag:flag(), Description :: binary(), result_value()) -> result().
+flag_for_invalid_context(#{key := FlagKey} = _Flag, Description, DefaultValue) ->
+    invalid_context_result(FlagKey, DefaultValue, Description).
 
 -spec flag_for_context(ldclient_flag:flag(), ldclient_context:context(), atom(), atom(), result_value()) -> result().
 flag_for_context(Flag, Context, FeatureStore, Tag, DefaultValue) ->
