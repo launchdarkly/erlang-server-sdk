@@ -30,6 +30,7 @@
 -export([start/3]).
 -export([stop/1]).
 -export([stop_all/0]).
+-export([is_running/1]).
 -export([update_processor_initialized/1]).
 -export([feature_store_initialized/1]).
 
@@ -109,6 +110,16 @@ stop_all() ->
     run_detached(fun() ->
         lists:foreach(fun(Tag) -> _ = stop_child(Tag) end, ldclient_config:get_registered_tags())
     end).
+
+%% @doc Whether the instance supervisor of a tag runs
+%%
+%% The supervisor does not run while `ldclient_sup' restarts it, and after it
+%% stopped at its restart limit. In the second case, the tag keeps its
+%% settings until a stop.
+%% @end
+-spec is_running(Tag :: atom()) -> boolean().
+is_running(Tag) ->
+    is_pid(whereis(ldclient_instance_sup:name(Tag))).
 
 %% @doc Whether an instance's update processor has initialized
 %%

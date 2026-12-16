@@ -132,15 +132,25 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %% returns `{error, already_started, Pid}' when the instance supervisor of
 %% the tag runs. `Pid' is that supervisor, which can still be starting or
 %% stopping. It returns `{error, already_started, restarting}' when the tag
-%% has an instance without a running supervisor: the supervisor restarts, or
-%% another call starts or stops the instance at that time. To change the
-%% options of an instance, stop it, and then start it again.
+%% has an instance without a running supervisor: the supervisor restarts,
+%% another call starts or stops the instance at that time, or the instance
+%% stopped at its restart limit. To change the options of an instance, stop
+%% it, and then start it again.
 %%
 %% Returns `{error, start_failed, Reason}' when the instance cannot start. In
 %% that case no part of the instance stays running, and the tag is free.
 %%
 %% The start runs in a new process. If the caller exits during the start,
 %% the start still completes, and the instance runs.
+%%
+%% When a part of the instance fails, the SDK restarts that part. If the
+%% parts restart more than 10 times in 60 seconds, the SDK stops the whole
+%% instance and does not start it again. The application and the other
+%% instances continue. The tag keeps the options of the instance until you
+%% stop it. Until then, a start for the tag returns
+%% `{error, already_started, restarting}', `initialized/1' returns `false',
+%% and evaluations return the default value. To start the instance again,
+%% call `stop_instance/1', and then start it.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.
@@ -150,6 +160,7 @@ start_instance(SdkKey, Tag, Options) when is_list(SdkKey), is_atom(Tag), is_map(
 %% @doc Stop all client instances
 %%
 %% Stops the instance of each tag that has an instance when the call starts.
+%% This includes an instance that stopped at its restart limit.
 %% @end
 -spec stop_all_instances() -> ok.
 stop_all_instances() ->
@@ -167,10 +178,13 @@ stop_instance() ->
 %%
 %% This is useful if a client instance was started with a custom name.
 %%
-%% Returns `{error, not_found, Tag}' when the tag has no instance
-%% supervisor. A tag whose first start has not yet added its supervisor has
-%% none. The stop runs in a new process. If the caller exits during the
-%% stop, the stop still completes, and the tag is free.
+%% Returns `{error, not_found, Tag}' when the tag has no instance. A tag
+%% whose first start has not yet added its instance supervisor has none. The
+%% stop runs in a new process. If the caller exits during the stop, the stop
+%% still completes, and the tag is free.
+%%
+%% For an instance that stopped at its restart limit, the call returns `ok'
+%% and frees the tag. Then you can start an instance with the tag again.
 %% @end
 -spec stop_instance(Tag :: atom()) -> ok | {error, not_found, term()}.
 stop_instance(Tag) when is_atom(Tag) ->
@@ -195,12 +209,15 @@ is_offline(Tag) ->
 %%
 %% If this value is false, it means the client has not yet connected to LaunchDarkly, or has permanently
 %% failed. In this state, feature flag evaluations will always return default values.
+%%
+%% The value is also false while the SDK restarts the instance, and after the instance stopped at its
+%% restart limit. To learn more, read `start_instance/3'.
 %% @end
 -spec initialized(Tag :: atom()) -> boolean().
 initialized(Tag) ->
     IsOffline = is_offline(Tag),
-    UpdateProcessorInitialized = ldclient_instance:update_processor_initialized(Tag),
-    IsOffline or UpdateProcessorInitialized.
+    ldclient_instance:is_running(Tag) andalso
+        (IsOffline orelse ldclient_instance:update_processor_initialized(Tag)).
 
 %% @doc Evaluate given flag key for given context
 %%

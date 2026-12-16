@@ -257,7 +257,7 @@ If your application captures SDK logs with `error_logger:add_report_handler/1,2`
 | An instance with this tag exists, but it is restarting. | Raises `{case_clause, {error, already_present}}` | `{error, already_started, restarting}` |
 | The instance cannot start. | Raises `{case_clause, {error, Reason}}` | `{error, start_failed, Reason}` |
 
-An instance is restarting when its supervisor stopped and the SDK has not started it again yet, for example because an attempt to start it failed. During an attempt to start it again, the call returns the pid of the new supervisor. The SDK also returns `restarting` for a short time while another call starts or stops the instance. When 4.0 returns `{error, start_failed, Reason}`, no part of the instance stays running. You can call `start_instance` again after you correct the cause.
+An instance is restarting when its supervisor stopped and the SDK has not started it again yet, for example because an attempt to start it failed. During an attempt to start it again, the call returns the pid of the new supervisor. The SDK also returns `restarting` for a short time while another call starts or stops the instance, and for an instance that stopped at its restart limit, until you stop it. To learn more, read [Understanding an instance that stopped at its restart limit](#understanding-an-instance-that-stopped-at-its-restart-limit). When 4.0 returns `{error, start_failed, Reason}`, no part of the instance stays running. You can call `start_instance` again after you correct the cause.
 
 #### Why this is a major version
 
@@ -409,6 +409,29 @@ In 4.0, the supervisor of an instance starts the feature store, the update proce
 
 If the update processor of an instance fails again and again, the SDK stops it after more than 10 failures in an hour, and does not start it again. The instance keeps its feature store and its event processes, but it does not get flag updates. To start the update processor again, stop the instance and start it.
 
+#### Understanding an instance that stopped at its restart limit
+
+When a part of an instance fails, the SDK restarts that part. If the parts of an instance restart more than 10 times in 60 seconds, the SDK stops the whole instance and does not start it again. The ldclient application and the other instances continue. In 3.x, the SDK started the supervisor of the instance again, without its feature store and its update processor.
+
+The tag keeps the options of the instance until you stop the instance. Until then:
+
+- `ldclient:initialized/1` returns `false`. `ldclient:is_offline/1` returns the `offline` option of the instance.
+- Evaluations return the default value.
+- `start_instance` for the tag returns `{error, already_started, restarting}`, and does not start the instance.
+- `stop_instance` for the tag returns `ok`, and the tag is free. `stop_all_instances` also stops the instance.
+
+To start the instance again, stop it, and then start it:
+
+```erlang
+ok = ldclient:stop_instance(Tag),
+ok = ldclient:start_instance(SdkKey, Tag, Options).
+```
+
+```elixir
+:ok = :ldclient.stop_instance(tag)
+:ok = :ldclient.start_instance(sdk_key, tag, options)
+```
+
 ### Understanding changes to custom feature stores
 
 **In 4.0, a custom feature store gives the SDK the specs of its processes, and the SDK supervises them.** This affects you only if you set the `feature_store` option to your own module that implements the `ldclient_storage_engine` behaviour.
@@ -455,7 +478,7 @@ def child_specs(tag) do
 end
 ```
 
-If a store process exits, the SDK restarts it, and then the update processor, so the update processor loads all flags into the new store. If the store processes exit more than 10 times in 60 seconds, the SDK restarts the whole instance.
+If a store process exits, the SDK restarts it, and then the update processor, so the update processor loads all flags into the new store. If the store processes exit more than 10 times in 60 seconds, the SDK stops the whole instance. To learn more, read [Understanding an instance that stopped at its restart limit](#understanding-an-instance-that-stopped-at-its-restart-limit).
 
 ### Understanding changes to contexts
 

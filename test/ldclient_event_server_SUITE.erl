@@ -1257,11 +1257,11 @@ non_integer_status_codes_are_not_reported(_) ->
         _ = (catch ldclient:stop_instance(Tag))
     end.
 
-%% While ldclient_sup is restarting an instance whose event server cannot
-%% start, start_instance for the same tag reports it as already started and
-%% leaves its settings alone, so the instance recovers once the cause clears.
-%% During a restart attempt, the result holds the supervisor that starts.
-%% Kept last: it spends a few of ldclient_sup's restarts.
+%% While ldclient_sup is restarting a killed instance whose event server
+%% cannot start, start_instance for the same tag reports it as already
+%% started and leaves its settings alone, so the instance recovers once the
+%% cause clears. During a restart attempt, the result holds the supervisor
+%% that starts. Kept last: it spends a few of ldclient_sup's restarts.
 start_instance_during_a_restart_keeps_the_instance(_) ->
     Tag = restarting_instance,
     ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
@@ -1272,12 +1272,12 @@ start_instance_during_a_restart_keeps_the_instance(_) ->
     Options = instance_options(#{}),
     ok = ldclient:start_instance("", Tag, Options),
     try
-        %% Every restart of the event server now fails, slowly. The failure
-        %% escalates through the event and instance supervisors to ldclient_sup,
-        %% which holds the instance as `restarting' while each attempt runs.
+        %% Every start of the event server now fails, slowly. The kill makes
+        %% ldclient_sup start the instance again. Each attempt fails, and
+        %% ldclient_sup holds the instance as `restarting' between attempts.
         ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, true),
         ok = ldclient_event_dispatch_controlled:set(Tag, init_delay_ms, 200),
-        gen_server:cast(ServerName, {add_event, #{type => identify}, Tag, #{}}),
+        exit(whereis(SupName), kill),
         wait_until(fun() -> instance_restarting(SupName) end, 1000),
         Result = ldclient:start_instance("", Tag, Options),
         %% The cause of the failures is gone.
