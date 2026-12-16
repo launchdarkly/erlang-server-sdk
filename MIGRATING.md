@@ -299,6 +299,8 @@ Flag <<"flag-key-123abc">> evaluated with an invalid context (the attributes map
 
 The SDK checks only the top level of the `attributes` map. A nested object can use these names. For example, `#{<<"address">> => #{<<"key">> => <<"address-key-123abc">>}}` is valid.
 
+`ldclient_context:new_from_map/1` drops these names from the top level of each `attributes` map and keeps the top-level fields: `ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"user-key-123abc">>, attributes => #{<<"key">> => <<"other-key">>, <<"name">> => <<"Sandy">>}})` gives a valid context with the key `user-key-123abc` and no name. In 3.x, the function used `key`, `kind`, `anonymous`, `name` and `private_attributes` from the `attributes` map to set the top-level fields, so put these values at the top level of the map.
+
 To fix the context, put the value in the top-level field, or set it with `ldclient_context:set/3`. For the names `key`, `kind`, `anonymous`, `name` and `private_attributes`, `set/3` and `set/4` set the top-level field. This is the same for the atom and the binary form of the name. Do not use `_meta` as an attribute name: `set/3` puts it in the `attributes` map, so the context is invalid.
 
 In 3.x, the SDK accepts this context:

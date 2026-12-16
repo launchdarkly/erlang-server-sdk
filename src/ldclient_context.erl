@@ -62,6 +62,7 @@
 %% `<<"private_attributes">>' and `<<"_meta">>'. They are the names of context fields. A context with one
 %% of these names in its attributes map, as a binary or as an atom, is not valid. Put key, kind, anonymous,
 %% name and private_attributes at the top level of the context, or set them with {@link set/3}.
+%% {@link new_from_map/1} drops these names from the attributes map.
 %%
 %% The names are reserved only at the top level of the attributes map. A nested object can use them:
 %% `#{<<"address">> => #{<<"key">> => <<"address-key">>}}' is valid.
@@ -232,6 +233,30 @@ new_multi_from(Contexts) ->
 %% The same key should not be provided in the map as both an atom and a binary. For instance:
 %% ```
 %% #{key => <<"the-key">>, <<"key">> => <<"the-key">>}
+%% '''
+%%
+%% Put the context fields at the top level of the map. The function drops the reserved names, see
+%% {@link attributes()}, from the top level of the attributes map. It does this for a single kind context and for
+%% each context of a multi context. The top-level fields keep their values. Nested maps keep the reserved names.
+%% ```
+%% ldclient_context:new_from_map(#{
+%%     key => <<"my-key">>,
+%%     kind => <<"user">>,
+%%     attributes => #{
+%%         <<"key">> => <<"other-key">>,
+%%         name => <<"other-name">>,
+%%         <<"email">> => <<"my-email">>
+%%     }
+%% }).
+%% Produces the context
+%% #{
+%%     key := <<"my-key">>,
+%%     kind := <<"user">>,
+%%     attributes := #{
+%%         <<"email">> := <<"my-email">>
+%%     }
+%% }.
+%% The context has no name, because the map has no name at the top level.
 %% '''
 %%
 %% Create a context of the user kind:
@@ -707,7 +732,14 @@ format_context_part(ContextPart) ->
             _ -> Acc#{ProcessedKey => Value}
         end
                            end, #{}, ContextPart),
-    maps:fold(fun set/3, NewContext, Attributes).
+    %% Drop the reserved names. Otherwise set/3 sets a top-level field with the value, or it puts _meta in the
+    %% attributes map.
+    maps:fold(fun set/3, NewContext, without_reserved_names(Attributes)).
+
+%% Remove the reserved names, as binaries and as atoms, from the top level of an attributes map.
+-spec without_reserved_names(Attributes :: map()) -> map().
+without_reserved_names(Attributes) ->
+    maps:without([Key || {Name, Atom} <- reserved_attribute_names(), Key <- [Name, Atom]], Attributes).
 
 %% Recursively convert keys in maps to binary.
 -spec binary_keys(MaybeMap :: term()) -> term().
