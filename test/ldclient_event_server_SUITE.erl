@@ -1785,12 +1785,14 @@ flush_with_a_timeout_returns_after_delivery(_) ->
 flush_with_a_timeout_returns_timeout_and_delivery_continues(_) ->
     Tag = wait_timeout,
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{send_delay_ms => 500}),
+    ok = start_controlled(Tag, #{gate_keys => [<<"wait-timeout">>]}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-timeout">>), #{}),
-        %% Wait for less time than the delivery takes.
+        %% The send waits at the gate, so the delivery cannot end during the wait.
         {error, timeout} = ldclient:flush(50, Tag),
-        %% The payload is still sent.
+        %% Let the send continue. The payload is still sent.
+        Gate = ldclient_event_dispatch_controlled:await_gate(Tag),
+        ok = ldclient_event_dispatch_controlled:release(Gate),
         _ = collect_payload_with_key(<<"wait-timeout">>, 3000)
     after
         stop_controlled(Tag)
@@ -1930,16 +1932,26 @@ flush_with_a_timeout_returns_ok_when_there_is_nothing_to_deliver(_) ->
 flush_with_a_timeout_waits_for_an_earlier_window(_) ->
     Tag = wait_earlier,
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
+    Self = self(),
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{send_delay_ms => 200}),
+    ok = start_controlled(Tag, #{gate_keys => [<<"wait-earlier">>]}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-earlier">>), #{}),
         ok = ldclient:flush(async, Tag),
+        %% The send waits at the gate, so the window stays in flight.
+        Gate = ldclient_event_dispatch_controlled:await_gate(Tag),
         #{busy_workers := Busy, event_count := 0} = sys:get_state(ServerName),
         1 = map_size(Busy),
 
         %% Wait while the earlier window is in flight and nothing is buffered.
-        ok = ldclient:flush(5000, Tag),
+        _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(5000, Tag)} end),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+        ok = ldclient_event_dispatch_controlled:release(Gate),
+        receive
+            {flush_result, Result} -> ok = Result
+        after 2000 ->
+            ct:fail("The wait did not end when the earlier window was delivered")
+        end,
         %% The earlier window was delivered before the call returned.
         _ = collect_payload_with_key(<<"wait-earlier">>, 0)
     after
@@ -1972,18 +1984,34 @@ flush_with_a_timeout_during_an_open_window_waits_for_that_window(_) ->
     Tag = wait_open_window,
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     Keys = [<<"wait-open-1">>, <<"wait-open-2">>, <<"wait-open-3">>],
+    Self = self(),
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{send_delay_ms => 100}, #{events_batch_size => 1}),
+    %% Each send waits at the gate until the test releases it.
+    ok = start_controlled(Tag, #{gate_keys => Keys}, #{events_batch_size => 1}),
     try
         [ok = ldclient_event_server:add_event(Tag, identify_event(K), #{}) || K <- Keys],
         ok = ldclient:flush(async, Tag),
+        First = ldclient_event_dispatch_controlled:await_gate(Tag),
         %% The first event is in flight. The other two wait in the open window.
         #{flushing := true, event_count := 2} = sys:get_state(ServerName),
 
         %% Wait during the open window.
-        Result = ldclient:flush(5000, Tag),
+        _Caller = spawn_link(fun() -> Self ! {flush_result, ldclient:flush(5000, Tag)} end),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+        %% Release the sends one at a time. The caller waits until the last
+        %% event of the window is delivered.
+        ok = ldclient_event_dispatch_controlled:release(First),
+        lists:foreach(fun(_) ->
+            Gate = ldclient_event_dispatch_controlled:await_gate(Tag),
+            1 = waiter_count(ServerName),
+            ok = ldclient_event_dispatch_controlled:release(Gate)
+        end, tl(Keys)),
         %% The call returns ok after the whole window was delivered.
-        ok = Result,
+        receive
+            {flush_result, Result} -> ok = Result
+        after 2000 ->
+            ct:fail("The wait did not end when the window was delivered")
+        end,
         [_ = collect_payload_with_key(K, 0) || K <- Keys],
         #{window_id := 1} = sys:get_state(ServerName)
     after
@@ -2029,24 +2057,34 @@ flush_with_a_timeout_waits_for_an_earlier_window_on_another_worker(_) ->
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     Self = self(),
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{key_delays_ms => #{<<"wait-slow">> => 500}}, #{events_flush_workers => 2}),
+    ok = start_controlled(Tag, #{gate_keys => [<<"wait-slow">>]}, #{events_flush_workers => 2}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-slow">>), #{}),
         ok = ldclient:flush(async, Tag),
-        %% While this caller waits for the first window, a second caller opens
-        %% a second window on the other worker. That window is delivered first.
-        _Second = spawn_link(fun() ->
-            ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
-            ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-fast">>), #{}),
-            Self ! {second_result, ldclient:flush(5000, Tag)}
-        end),
+        %% The send of the first window waits at the gate.
+        Gate = ldclient_event_dispatch_controlled:await_gate(Tag),
+        %% A first caller waits for the first window.
+        _First = spawn_link(fun() -> Self ! {first_result, ldclient:flush(5000, Tag)} end),
+        ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
+        %% A second caller opens a second window on the other worker.
+        ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-fast">>), #{}),
+        _Second = spawn_link(fun() -> Self ! {second_result, ldclient:flush(5000, Tag)} end),
+        %% The second window is delivered first, and its worker is free again.
+        _ = collect_payload_with_key(<<"wait-fast">>, 2000),
+        ok = wait_until(fun() -> map_size(maps:get(busy_workers, sys:get_state(ServerName))) =:= 1 end, 100),
+        %% Both callers still wait, because the first window is in flight.
+        2 = waiter_count(ServerName),
 
-        %% Wait for the first window.
-        ok = ldclient:flush(5000, Tag),
-        %% The first window was delivered before the call returned.
+        ok = ldclient_event_dispatch_controlled:release(Gate),
+        receive
+            {first_result, FirstResult} -> ok = FirstResult
+        after 2000 ->
+            ct:fail("The first caller did not get its reply")
+        end,
+        %% The first window was delivered before the first caller got its reply.
         _ = collect_payload_with_key(<<"wait-slow">>, 0),
         receive
-            {second_result, Result} -> ok = Result
+            {second_result, SecondResult} -> ok = SecondResult
         after 2000 ->
             ct:fail("The second caller did not get its reply")
         end
@@ -2061,11 +2099,13 @@ flush_with_a_timeout_does_not_wait_for_a_later_window(_) ->
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     Self = self(),
     true = register(ldclient_test_events, self()),
-    Delays = #{<<"wait-later-1">> => 500, <<"wait-later-2">> => 60000},
-    ok = start_controlled(Tag, #{key_delays_ms => Delays}, #{events_flush_workers => 2}),
+    Settings = #{gate_keys => [<<"wait-later-1">>], key_delays_ms => #{<<"wait-later-2">> => 60000}},
+    ok = start_controlled(Tag, Settings, #{events_flush_workers => 2}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-later-1">>), #{}),
         ok = ldclient:flush(async, Tag),
+        %% The send of the first window waits at the gate.
+        Gate = ldclient_event_dispatch_controlled:await_gate(Tag),
         _First = spawn_link(fun() -> Self ! {first_result, ldclient:flush(5000, Tag)} end),
         ok = wait_until(fun() -> waiter_count(ServerName) =:= 1 end, 100),
         %% Open a second window on the other worker, and wait for it in a second
@@ -2076,6 +2116,7 @@ flush_with_a_timeout_does_not_wait_for_a_later_window(_) ->
         ok = wait_until(fun() -> maps:is_key(2, maps:get(waiters, sys:get_state(ServerName))) end, 100),
 
         %% The first caller gets its reply when the first window is delivered.
+        ok = ldclient_event_dispatch_controlled:release(Gate),
         receive
             {first_result, Result} -> ok = Result
         after 3000 ->
@@ -2230,10 +2271,13 @@ flush_with_a_timeout_from_the_event_server_exits(_) ->
         undefined
     ),
     true = register(ldclient_test_events, self()),
-    ok = start_controlled(Tag, #{send_delay_ms => 200}),
+    ok = start_controlled(Tag, #{gate_keys => [<<"wait-self-1">>]}),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-self-1">>), #{}),
         ok = ldclient:flush(async, Tag),
+        %% The first send waits at the gate until the instance stops, so the
+        %% only worker stays busy.
+        _ = ldclient_event_dispatch_controlled:await_gate(Tag),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"wait-self-2">>), #{}),
         %% The only worker is busy, so this flush is deferred and the handler runs.
         ok = ldclient:flush(async, Tag),
