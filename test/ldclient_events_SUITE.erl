@@ -62,9 +62,13 @@ all() ->
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(ldclient),
+    ok = ldclient_events_dispatcher_mock:install(#{
+        default => ldclient_event_dispatch_test,
+        another1 => ldclient_event_dispatch_test,
+        failer => ldclient_event_dispatch_test
+    }),
     Options = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test
     },
     ldclient:start_instance("", Options),
@@ -77,7 +81,8 @@ init_per_suite(Config) ->
     Config.
 
 end_per_suite(_) ->
-    ok = application:stop(ldclient).
+    ok = application:stop(ldclient),
+    ok = ldclient_events_dispatcher_mock:uninstall().
 
 init_per_testcase(_, Config) ->
     Config.
@@ -1154,9 +1159,9 @@ flush_sends_the_events_of_the_default_instance(_) ->
 
 flush_sends_the_events_of_a_named_instance(_) ->
     Tag = flush_named,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     ok = ldclient:start_instance("", Tag, #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test
     }),
     try

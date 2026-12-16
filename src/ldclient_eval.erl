@@ -6,7 +6,7 @@
 
 -module(ldclient_eval).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 %% API
 -export([flag_key_for_context/4]).
@@ -102,7 +102,7 @@ unknown_flag_result(FlagKey, Context, DefaultValue, Reason) ->
 
 -spec maybe_warn_unknown_flag(FlagKey :: ldclient_flag:key(), Reason :: {error, error_type()}) -> ok.
 maybe_warn_unknown_flag(FlagKey, {error, flag_not_found}) ->
-    ?LOG_WARNING("Unknown feature flag ~p; returning default value", [FlagKey], #{domain => [ldclient]});
+    ?LD_LOG_WARNING("Unknown feature flag ~p; returning default value", [FlagKey]);
 maybe_warn_unknown_flag(_FlagKey, _Reason) ->
     ok.
 
@@ -114,8 +114,7 @@ maybe_warn_unknown_flag(_FlagKey, _Reason) ->
 -spec invalid_context_result(FlagKey :: ldclient_flag:key(), DefaultValue :: result_value(),
     Description :: binary()) -> result().
 invalid_context_result(FlagKey, DefaultValue, Description) ->
-    ?LOG_WARNING("Flag ~p evaluated with an invalid context (~s); returning default value", [FlagKey, Description],
-        #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Flag ~p evaluated with an invalid context (~s); returning default value", [FlagKey, Description]),
     {{null, DefaultValue, {error, user_not_specified}}, []}.
 
 -spec flag_key_for_context(
@@ -197,8 +196,8 @@ all_flags_state(Context, Options, Tag, _, initialized) ->
         ok ->
             all_flags_state_for_valid_context(Context, Options, Tag);
         {error, Description} ->
-            ?LOG_WARNING("all_flags_state called with an invalid context (~s); returning an invalid state",
-                [Description], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("all_flags_state called with an invalid context (~s); returning an invalid state",
+                [Description]),
             #{<<"$valid">> => false, <<"$flagsState">> => #{}}
     end.
 
@@ -314,8 +313,8 @@ all_flags_eval(Context, Tag, online, initialized) ->
         ok ->
             all_flags_eval_for_valid_context(Context, Tag);
         {error, Description} ->
-            ?LOG_WARNING("all_flags_state called with an invalid context (~s); returning no flag values",
-                [Description], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("all_flags_state called with an invalid context (~s); returning no flag values",
+                [Description]),
             #{flag_values => #{}}
     end.
 
@@ -344,7 +343,7 @@ all_flags_eval_for_valid_context(Context, Tag) ->
 -spec warn_once(Tag :: atom(), Warning :: atom(), Message :: string()) -> ok.
 warn_once(Tag, Warning, Message) ->
     case ldclient_update_processor_state:mark_warning_logged(Tag, Warning) of
-        true -> ?LOG_WARNING(Message, #{domain => [ldclient]});
+        true -> ?LD_LOG_WARNING(Message, []);
         false -> ok
     end.
 
@@ -475,8 +474,8 @@ check_prerequisites(
 ) ->
     case lists:member(PrerequisiteKey, VisitedFlags) of
         true ->
-            ?LOG_ERROR("Prerequisite of ~p causing a circular reference."
-            " This is probably a temporary condition due to an incomplete update.", [FlagKey], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Prerequisite of ~p causing a circular reference."
+            " This is probably a temporary condition due to an incomplete update.", [FlagKey]),
             flag_for_context_prerequisites({malformed_flag, {error, malformed_flag}},
                 Flag, Context, FeatureStore, Tag, DefaultValue, Events);
         false ->
@@ -501,7 +500,7 @@ check_prerequisites(
 check_prerequisite_recs([], PrerequisiteKey, _Variation, _Prerequisites, #{key := FlagKey} = Flag,
     Context, FeatureStore, Tag, DefaultValue, Events, _VisitedFlags) ->
     % Short circuit if prerequisite flag is not found
-    ?LOG_ERROR("Could not retrieve prerequisite flag ~p when evaluating ~p", [PrerequisiteKey, FlagKey], #{domain => [ldclient]}),
+    ?LD_LOG_ERROR("Could not retrieve prerequisite flag ~p when evaluating ~p", [PrerequisiteKey, FlagKey]),
     flag_for_context_prerequisites({fail, {prerequisite_failed, [PrerequisiteKey]}}, Flag, Context,
         FeatureStore, Tag, DefaultValue, Events);
 check_prerequisite_recs([{PrerequisiteKey, PrerequisiteFlag} | _], PrerequisiteKey, Variation, Prerequisites, Flag,
@@ -615,7 +614,7 @@ check_rules([Rule | Rest], Flag, Context, FeatureStore, Tag, DefaultValue, Event
     check_rule_result({Result, Rule, Index}, Rest, Flag, Context, FeatureStore, Tag, DefaultValue, Events).
 
 check_rule_result({malformed_flag, _Rule, _Index}, _Rest, #{key := FlagKey} = _Flag, _Context, _FeatureStore, _Tag, DefaultValue, _Events) ->
-    ?LOG_WARNING("Data inconsistency in feature flag ~p: clause was malformed", [FlagKey], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Data inconsistency in feature flag ~p: clause was malformed", [FlagKey]),
     Reason = {error, malformed_flag},
     {{null, DefaultValue, Reason}, []};
 check_rule_result({no_match, _Rule, Index}, Rest, Flag, Context, FeatureStore, Tag, DefaultValue, Events) ->
@@ -635,19 +634,19 @@ flag_for_context_variation_or_rollout(Variation, Reason, Flag, _Context, Default
 flag_for_context_variation_or_rollout(Rollout, Reason, #{key := FlagKey} = Flag, Context, DefaultValue, Events) when is_map(Rollout) ->
     case ldclient_rollout:rollout_context(Rollout, Flag, Context) of
         malformed_flag ->
-            ?LOG_WARNING("Data inconsistency in feature flag ~p: rollout was malformed", [FlagKey], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("Data inconsistency in feature flag ~p: rollout was malformed", [FlagKey]),
             {{null, DefaultValue, {error, malformed_flag}}, []};
         {Result, InExperiment} ->
             UpdatedReason = experimentize_reason(InExperiment, Reason),
             flag_for_context_rollout_result(Result, UpdatedReason, Flag, DefaultValue, Events)
     end;
 flag_for_context_variation_or_rollout(null, _Reason, #{key := FlagKey}, _Context, DefaultValue, Events) ->
-    ?LOG_WARNING("Data inconsistency in feature flag ~p: rule object with no variation or rollout", [FlagKey], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Data inconsistency in feature flag ~p: rule object with no variation or rollout", [FlagKey]),
     Reason = {error, malformed_flag},
     {{null, DefaultValue, Reason}, Events}.
 
 flag_for_context_rollout_result(null, _Reason, #{key := FlagKey}, DefaultValue, Events) ->
-    ?LOG_WARNING("Data inconsistency in feature flag ~p: variation/rollout object with no variation or rollout", [FlagKey], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Data inconsistency in feature flag ~p: variation/rollout object with no variation or rollout", [FlagKey]),
     Reason = {error, malformed_flag},
     {{null, DefaultValue, Reason}, Events};
 

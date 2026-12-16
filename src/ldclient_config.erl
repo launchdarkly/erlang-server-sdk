@@ -7,7 +7,7 @@
 
 -module(ldclient_config).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 %% API
 -export([init/0]).
@@ -61,6 +61,9 @@
     events_capacity => pos_integer(),
     events_flush_interval => pos_integer(),
     events_dispatcher => atom(),
+    %% Internal, not an option: the module that implements the
+    %% `ldclient_event_dispatch' behaviour and delivers the event batches.
+    %% Always `ldclient_event_dispatch_httpc'.
     events_inbox_capacity => pos_integer(),
     %% Internal, not a public option: number of queued (not yet processed)
     %% casts at which callers shed every event, including feature requests.
@@ -104,6 +107,7 @@
     cache_ttl => integer(), % Any negative integer is parsed as an infinite TTL, zero is parsed as testing mode
     use_ldd => boolean(),
     send_events => boolean(),
+    compress_events => boolean(),
     file_datasource => boolean(),
     file_paths => [string() | binary()],
     file_auto_update => boolean(),
@@ -130,7 +134,7 @@
 -define(DEFAULT_FEATURE_STORE, ldclient_storage_ets).
 -define(DEFAULT_EVENTS_CAPACITY, 10000).
 -define(DEFAULT_EVENTS_FLUSH_INTERVAL, 30000).
--define(DEFAULT_EVENTS_DISPATCHER, ldclient_event_dispatch_httpc).
+-define(EVENTS_DISPATCHER, ldclient_event_dispatch_httpc).
 -define(DEFAULT_EVENTS_FLUSH_WORKERS, 5).
 %% Upper bound for `events_flush_workers'.
 -define(MAX_EVENTS_FLUSH_WORKERS, 1024).
@@ -157,6 +161,7 @@
 -define(DEFAULT_CACHE_TTL, 15).
 -define(DEFAULT_USE_LDD, false).
 -define(DEFAULT_SEND_EVENTS, true).
+-define(DEFAULT_COMPRESS_EVENTS, true).
 -define(DEFAULT_FILE_DATASOURCE, false).
 -define(DEFAULT_FILE_PATHS, []).
 -define(DEFAULT_FILE_AUTO_UPDATE, false).
@@ -202,7 +207,6 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     FeatureStore = maps:get(feature_store, Options, ?DEFAULT_FEATURE_STORE),
     EventsCapacity = pos_integer_option(events_capacity, Options, ?DEFAULT_EVENTS_CAPACITY),
     EventsFlushInterval = interval_option(events_flush_interval, Options, ?DEFAULT_EVENTS_FLUSH_INTERVAL),
-    EventsDispatcher = maps:get(events_dispatcher, Options, ?DEFAULT_EVENTS_DISPATCHER),
     EventsInboxCapacity = pos_integer_option(events_inbox_capacity, Options, EventsCapacity),
     EventsFlushWorkers = bounded_integer_option(events_flush_workers, Options, ?DEFAULT_EVENTS_FLUSH_WORKERS, ?MAX_EVENTS_FLUSH_WORKERS),
     EventsRequestTimeout = interval_option(events_request_timeout, Options, ?DEFAULT_EVENTS_REQUEST_TIMEOUT),
@@ -227,6 +231,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     RedisPrefix = maps:get(redis_prefix, Options, ?DEFAULT_REDIS_PREFIX),
     CacheTtl = maps:get(cache_ttl, Options, ?DEFAULT_CACHE_TTL),
     SendEvents = maps:get(send_events, Options, ?DEFAULT_SEND_EVENTS),
+    CompressEvents = boolean_option(compress_events, Options, ?DEFAULT_COMPRESS_EVENTS),
     FileDataSource = maps:get(file_datasource, Options, ?DEFAULT_FILE_DATASOURCE),
     FilePaths = maps:get(file_paths, Options, ?DEFAULT_FILE_PATHS),
     FileAutoUpdate = maps:get(file_auto_update, Options, ?DEFAULT_FILE_AUTO_UPDATE),
@@ -254,7 +259,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
         feature_store => FeatureStore,
         events_capacity => EventsCapacity,
         events_flush_interval => EventsFlushInterval,
-        events_dispatcher => EventsDispatcher,
+        events_dispatcher => ?EVENTS_DISPATCHER,
         events_inbox_capacity => EventsInboxCapacity,
         events_request_timeout => EventsRequestTimeout,
         events_flush_workers => EventsFlushWorkers,
@@ -276,6 +281,7 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
         cache_ttl => CacheTtl,
         use_ldd => UseLdd,
         send_events => SendEvents,
+        compress_events => CompressEvents,
         file_datasource => FileDataSource,
         file_paths => FilePaths,
         file_auto_update => FileAutoUpdate,
@@ -424,8 +430,8 @@ set_valid_tag(Key, Value, MapOrUndefined) ->
                 false -> #{Key => Value}
             end;
         false ->
-            ?LOG_WARNING("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
-            " be 64 characters or less, and cannot be an empty string.", [Key], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("The application ~p was invalid. Must only contain letters, numbers, ., _ or -,"
+            " be 64 characters or less, and cannot be an empty string.", [Key]),
             MapOrUndefined
     end.
 
@@ -541,7 +547,17 @@ bounded_integer_option(Key, Options, Default, Max) ->
         Invalid -> warn_invalid_option(Key, Invalid, Default), Default
     end.
 
+%% @doc Read an option that must be `true' or `false'; otherwise warn and use
+%% the default.
+%% @private
+-spec boolean_option(Key :: atom(), Options :: map(), Default :: boolean()) -> boolean().
+boolean_option(Key, Options, Default) ->
+    case maps:get(Key, Options, Default) of
+        Value when is_boolean(Value) -> Value;
+        Invalid -> warn_invalid_option(Key, Invalid, Default), Default
+    end.
+
 -spec warn_invalid_option(atom(), term(), term()) -> ok.
 warn_invalid_option(Key, Value, Default) ->
-    ?LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Invalid value ~p for option ~p; using default ~p", [Value, Key, Default]),
     ok.

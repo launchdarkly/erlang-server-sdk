@@ -10,7 +10,7 @@
 -behaviour(ldclient_event_dispatch).
 
 %% Behavior callbacks
--export([init/2, send/4]).
+-export([init/2, send/5]).
 
 %%===================================================================
 %% Behavior callbacks
@@ -20,9 +20,11 @@
 init(Tag, SdkKey) ->
     #{tag => Tag, sdk_key => SdkKey}.
 
--spec send(State :: any(), OutputEvents :: list(), PayloadId :: uuid:uuid(), Uri :: string())
+-spec send(State :: any(), Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string())
     -> {ok, integer()}.
-send(#{tag := Tag}, OutputEvents, PayloadId, _Uri) ->
+send(#{tag := Tag}, Body, Headers, PayloadId, _Uri) ->
+    OutputEvents = ldclient_event_dispatch_test:decode_body(Body, Headers),
     Key = {?MODULE, Tag},
     case persistent_term:get(Key, first) of
         first ->

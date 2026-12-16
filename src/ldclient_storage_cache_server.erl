@@ -8,7 +8,7 @@
 
 -module(ldclient_storage_cache_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -37,7 +37,7 @@
 %%===================================================================
 
 start_link(WorkerRegName, Tag) ->
-    ?LOG_INFO("Starting map server with name ~p", [WorkerRegName], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting map server with name ~p", [WorkerRegName]),
     gen_server:start_link({local, WorkerRegName}, ?MODULE, [Tag], []).
 
 init([Tag]) ->

@@ -6,7 +6,7 @@
 
 -module(ldclient_event_process_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -30,7 +30,18 @@
     global_private_attributes := ldclient_config:private_attributes(),
     events_uri := string(),
     tag := atom(),
+    compress_events := boolean(),
     dispatcher_state := any()
+}.
+
+%% A batch ready for delivery. `body' and `headers' go to the dispatcher. The
+%% retry sends the same body and headers. `count' and `json_size' (the size of
+%% the JSON before compression) go to telemetry.
+-type payload() :: #{
+    body := binary(),
+    headers := ldclient_event_dispatch:payload_headers(),
+    count := pos_integer(),
+    json_size := pos_integer()
 }.
 
 
@@ -41,10 +52,10 @@
 -define(RETRY_DELAY_MS, 1000).
 
 %% A worker that is idle for this long hibernates. Hibernation releases the
-%% memory that the worker used to format and encode its last batch, which an
-%% idle process otherwise keeps. The time is shorter than the retry delay, so a
-%% worker that waits to retry also releases that memory. A worker that gets
-%% batches back to back does not hibernate between them.
+%% memory that the worker used to format, encode and compress its last batch,
+%% which an idle process otherwise keeps. The time is shorter than the retry
+%% delay, so a worker that waits to retry also releases that memory. A worker
+%% that gets batches back to back does not hibernate between them.
 -define(HIBERNATE_AFTER_MS, 500).
 
 %%===================================================================
@@ -116,6 +127,7 @@ init([Tag]) ->
         global_private_attributes => GlobalPrivateAttributes,
         events_uri => EventsUri,
         tag => Tag,
+        compress_events => ldclient_config:get_value(Tag, compress_events),
         dispatcher_state =>  Dispatcher:init(Tag, SdkKey)
     },
     {ok, State}.
@@ -144,12 +156,12 @@ handle_cast({send_batch, Owner, Events, SummaryEvent, PayloadId, Attempt},
 handle_cast(_Request, State) ->
     {noreply, State}.
 
-handle_info({send, Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus}, State) ->
+handle_info({send, Owner, Payload, PayloadId, Attempt, StartTime, PreviousStatus}, State) ->
     %% The scheduled retry timer has fired; resend the same bytes. From here on
     %% the batch has made both of its attempts, which the owner needs to know if
     %% this worker exits before it reports back.
     _ = Owner ! {worker_retrying, self()},
-    {noreply, attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus, State)};
+    {noreply, attempt(Owner, Payload, PayloadId, Attempt, StartTime, PreviousStatus, State)};
 handle_info(_Info, State) ->
     {noreply, State}.
 
@@ -367,27 +379,44 @@ combine_events(OutputEvents, OutputSummaryEvent) -> [OutputSummaryEvent|OutputEv
 
 -spec do_send(pid(), list(), uuid:uuid(), 0 | 1, integer(), state()) -> state().
 do_send(Owner, OutputEvents, PayloadId, Attempt, StartTime, #{tag := Tag} = State) ->
-    %% Encode once. The retry resends the same bytes, so an unencodable event
-    %% is dropped and reported exactly once, and the counts reported below
-    %% describe what is actually sent.
+    %% Encode and compress the batch once in this worker. The retry resends
+    %% the same bytes, so this worker drops and reports an unencodable event
+    %% only once, and the counts that it reports describe what it sends. If
+    %% this worker exits during the send, the event server gives the batch to
+    %% another worker. That worker encodes the batch again, to the same bytes.
     case encode(OutputEvents, Tag) of
-        {ok, JsonEvents, Count} -> attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, undefined, State);
-        empty -> done(Owner, State)
+        {ok, JsonEvents, Count} ->
+            attempt(Owner, payload(JsonEvents, Count, State), PayloadId, Attempt, StartTime, undefined, State);
+        empty ->
+            done(Owner, State)
     end.
+
+%% The pipeline chooses the encoding of the body, and gives the dispatcher the
+%% headers that describe it. The dispatcher does not change the body.
+-spec payload(JsonEvents :: binary(), Count :: pos_integer(), state()) -> payload().
+payload(JsonEvents, Count, #{compress_events := true}) ->
+    #{
+        body => zlib:gzip(JsonEvents),
+        headers => [{"Content-Encoding", "gzip"}],
+        count => Count,
+        json_size => byte_size(JsonEvents)
+    };
+payload(JsonEvents, Count, #{compress_events := false}) ->
+    #{body => JsonEvents, headers => [], count => Count, json_size => byte_size(JsonEvents)}.
 
 %% `PreviousStatus' is the status code of the first attempt's response, if it
 %% had one, so that a batch whose retry got no response is still reported with
 %% the status of the last response received.
--spec attempt(pid(), binary(), pos_integer(), uuid:uuid(), non_neg_integer(), integer(), pos_integer() | undefined, state()) -> state().
-attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus, State) ->
+-spec attempt(pid(), payload(), uuid:uuid(), non_neg_integer(), integer(), pos_integer() | undefined, state()) -> state().
+attempt(Owner, Payload, PayloadId, Attempt, StartTime, PreviousStatus, State) ->
     #{
         dispatcher := Dispatcher,
         events_uri := Uri,
         dispatcher_state := DispatcherState,
         tag := Tag
     } = State,
-    Size = byte_size(JsonEvents),
-    case with_status(Dispatcher:send(DispatcherState, JsonEvents, PayloadId, Uri)) of
+    #{body := Body, headers := Headers, count := Count, json_size := Size} = Payload,
+    case with_status(Dispatcher:send(DispatcherState, Body, Headers, PayloadId, Uri)) of
         {ok, Date} ->
             %% The table is owned by the event server and may already be gone
             %% while the instance is shutting down.
@@ -397,19 +426,19 @@ attempt(Owner, JsonEvents, Count, PayloadId, Attempt, StartTime, PreviousStatus,
             done(Owner, State);
         {error, temporary, Reason, StatusCode} when Attempt =:= 0 ->
             emit_send_error(Tag, temporary, StatusCode),
-            ?LOG_WARNING("Temporary error sending events (~p); retrying once", [Reason], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("Temporary error sending events (~p); retrying once", [Reason]),
             %% The batch stays outstanding (no `worker_done') until the retry
             %% resolves, so the owner can send it again if this worker exits.
-            _ = erlang:send_after(?RETRY_DELAY_MS, self(), {send, Owner, JsonEvents, Count, PayloadId, 1, StartTime, StatusCode}),
+            _ = erlang:send_after(?RETRY_DELAY_MS, self(), {send, Owner, Payload, PayloadId, 1, StartTime, StatusCode}),
             State;
         {error, temporary, Reason, StatusCode} ->
             emit_send_error(Tag, temporary, StatusCode),
-            ?LOG_ERROR("Temporary error sending events (~p); retry failed, dropping batch", [Reason], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Temporary error sending events (~p); retry failed, dropping batch", [Reason]),
             emit_flush(Tag, Count, Size, StartTime, failed, last_response(StatusCode, PreviousStatus)),
             done(Owner, State);
         {error, permanent, Reason, StatusCode} ->
             emit_send_error(Tag, permanent, StatusCode),
-            ?LOG_ERROR("Permanent error sending events (~p); dropping batch", [Reason], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Permanent error sending events (~p); dropping batch", [Reason]),
             emit_flush(Tag, Count, Size, StartTime, failed, last_response(StatusCode, PreviousStatus)),
             done(Owner, State)
     end.
@@ -519,7 +548,7 @@ report_unencodable(_Tag, 0) ->
     ok;
 report_unencodable(Tag, Dropped) ->
     telemetry:execute([ldclient, events, dropped], #{count => Dropped}, #{tag => Tag, reason => unencodable}),
-    ?LOG_ERROR("Dropped ~b events for ~p that could not be formatted or encoded as JSON", [Dropped, Tag], #{domain => [ldclient]}).
+    ?LD_LOG_ERROR("Dropped ~b events for ~p that could not be formatted or encoded as JSON", [Dropped, Tag]).
 
 %% A summary carries, per flag, the default value the application passed to the
 %% first evaluation of that flag in the window, and for an unknown flag (or a

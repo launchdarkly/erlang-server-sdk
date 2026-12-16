@@ -152,9 +152,26 @@ all() ->
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(ldclient),
+    ok = ldclient_events_dispatcher_mock:install(#{
+        shedder => ldclient_event_dispatch_test,
+        pooler => ldclient_event_dispatch_test,
+        busy_pool => ldclient_event_dispatch_slow,
+        failing => ldclient_event_dispatch_test,
+        publisher => ldclient_event_dispatch_test,
+        offline_events => ldclient_event_dispatch_test,
+        summary_shedder => ldclient_event_dispatch_test,
+        permanent_failing => ldclient_event_dispatch_permanent,
+        flush_failing => ldclient_event_dispatch_test,
+        slow_flush => ldclient_event_dispatch_slow,
+        slow_flush_batch => ldclient_event_dispatch_slow,
+        inbox_bound => ldclient_event_dispatch_test,
+        single_payload => ldclient_event_dispatch_test,
+        crash_once => ldclient_event_dispatch_crash_once,
+        bad_options => ldclient_event_dispatch_test,
+        defaults => ldclient_event_dispatch_test
+    }),
     Options = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 1,
         events_inbox_capacity => 1000,
@@ -163,7 +180,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", shedder, Options),
     PoolOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -173,7 +189,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", pooler, PoolOptions),
     BusyPoolOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_slow,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -183,7 +198,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", busy_pool, BusyPoolOptions),
     FailingOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -192,7 +206,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("sdk-key-events-fail", failing, FailingOptions),
     PublisherOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000
@@ -201,7 +214,6 @@ init_per_suite(Config) ->
     OfflineOptions = #{
         stream => false,
         offline => true,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000
@@ -209,7 +221,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", offline_events, OfflineOptions),
     SummaryOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 1,
         events_inbox_capacity => 1000,
@@ -218,7 +229,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", summary_shedder, SummaryOptions),
     PermanentOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_permanent,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000
@@ -226,7 +236,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", permanent_failing, PermanentOptions),
     FlushFailingOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -235,7 +244,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("sdk-key-events-fail", flush_failing, FlushFailingOptions),
     SlowFlushOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_slow,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -245,7 +253,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", slow_flush, SlowFlushOptions),
     SlowBatchOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_slow,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -255,7 +262,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", slow_flush_batch, SlowBatchOptions),
     InboxOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_inbox_capacity => 5,
@@ -267,7 +273,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", inbox_bound, InboxOptions),
     SinglePayloadOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 500,
         events_flush_interval => 60000
@@ -275,7 +280,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", single_payload, SinglePayloadOptions),
     CrashOnceOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_crash_once,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000,
@@ -285,7 +289,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", crash_once, CrashOnceOptions),
     BadOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 0,
         events_flush_interval => 1 bsl 52,
@@ -299,7 +302,6 @@ init_per_suite(Config) ->
     ldclient:start_instance("", bad_options, BadOptions),
     DefaultsOptions = #{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_flush_interval => 60000
@@ -308,7 +310,8 @@ init_per_suite(Config) ->
     Config.
 
 end_per_suite(_) ->
-    ok = application:stop(ldclient).
+    ok = application:stop(ldclient),
+    ok = ldclient_events_dispatcher_mock:uninstall().
 
 init_per_testcase(_, Config) ->
     Config.
@@ -972,6 +975,7 @@ unencodable_default_keeps_the_summary(_) ->
 %% exists.
 gate_is_closed_while_the_pool_starts(_) ->
     Tag = slow_init,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_slow_init),
     Key = {ldclient_event_server_counters, Tag},
     HandlerId = {?MODULE, gate_is_closed_while_the_pool_starts, self()},
     Self = self(),
@@ -985,7 +989,7 @@ gate_is_closed_while_the_pool_starts(_) ->
     ),
     register_collector(),
     _Starter = spawn_link(fun() ->
-        Options = instance_options(#{events_dispatcher => ldclient_event_dispatch_slow_init, events_inbox_capacity => 50}),
+        Options = instance_options(#{events_inbox_capacity => 50}),
         Self ! {started, ldclient:start_instance("", Tag, Options)}
     end),
     try
@@ -1016,6 +1020,7 @@ gate_is_closed_while_the_pool_starts(_) ->
 
 gate_closes_on_crash_and_counters_are_erased_on_stop(_) ->
     Tag = gate,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     Key = {ldclient_event_server_counters, Tag},
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     ok = ldclient:start_instance("", Tag, instance_options(#{events_inbox_capacity => 100, events_housekeeping_interval_ms => 50})),
@@ -1051,6 +1056,7 @@ gate_closes_on_crash_and_counters_are_erased_on_stop(_) ->
 %% first flush, and nothing is lost in a hand-over.
 drops_counted_during_a_restart_are_reported_by_the_next_incarnation(_) ->
     Tag = carry_over,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     Key = {ldclient_event_server_counters, Tag},
     HandlerId = {?MODULE, drops_counted_during_a_restart_are_reported_by_the_next_incarnation, self()},
     Self = self(),
@@ -1092,11 +1098,12 @@ drops_counted_during_a_restart_are_reported_by_the_next_incarnation(_) ->
 %% the registered settings) is released, and the application keeps running.
 start_instance_fails_cleanly_when_no_worker_can_start(_) ->
     Tag = no_workers,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     register_collector(),
     Children = length(supervisor:which_children(ldclient_sup)),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, true),
-    Options = instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled}),
+    Options = instance_options(#{}),
     {error, start_failed, _Reason} = ldclient:start_instance("", Tag, Options),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     receive
@@ -1117,6 +1124,7 @@ start_instance_fails_cleanly_when_no_worker_can_start(_) ->
 %% attempt fails, instead of vanishing with the counters it erases.
 drops_are_reported_when_the_pool_fails_to_start(_) ->
     Tag = no_workers_drops,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     Key = {ldclient_event_server_counters, Tag},
     HandlerId = {?MODULE, drops_are_reported_when_the_pool_fails_to_start, self()},
     Self = self(),
@@ -1136,7 +1144,7 @@ drops_are_reported_when_the_pool_fails_to_start(_) ->
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     ok = ldclient_event_dispatch_controlled:set(Tag, init_fail, true),
     try
-        Options = instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled, events_inbox_capacity => 100}),
+        Options = instance_options(#{events_inbox_capacity => 100}),
         {error, start_failed, _} = ldclient:start_instance("", Tag, Options),
         receive
             {shed, #{count := 4}, #{tag := Tag}} -> ok
@@ -1155,6 +1163,7 @@ drops_are_reported_when_the_pool_fails_to_start(_) ->
 %% batches to it and defers itself, instead of reopening the window.
 a_flush_during_an_open_window_feeds_it_instead_of_reopening(_) ->
     Tag = reopen,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     HandlerId = {?MODULE, a_flush_during_an_open_window_feeds_it_instead_of_reopening, self()},
     Self = self(),
     ok = telemetry:attach(
@@ -1172,7 +1181,6 @@ a_flush_during_an_open_window_feeds_it_instead_of_reopening(_) ->
     Keys = [<<"w1">>, <<"w2">>, <<"w3">>, <<"w4">>, <<"w5">>],
     try
         ok = ldclient:start_instance("", Tag, instance_options(#{
-            events_dispatcher => ldclient_event_dispatch_controlled,
             events_flush_workers => 2,
             events_batch_size => 1
         })),
@@ -1215,6 +1223,7 @@ a_flush_during_an_open_window_feeds_it_instead_of_reopening(_) ->
 %% of the last response received, the first attempt's.
 failed_flush_telemetry_keeps_the_last_response_status_code(_) ->
     Tag = status_then_network,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     HandlerId = {?MODULE, failed_flush_telemetry_keeps_the_last_response_status_code, self()},
     Self = self(),
     ok = telemetry:attach_many(
@@ -1256,6 +1265,7 @@ failed_flush_telemetry_keeps_the_last_response_status_code(_) ->
 %% get it into the telemetry metadata, where handlers expect an integer.
 non_integer_status_codes_are_not_reported(_) ->
     Tag = bad_status,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     HandlerId = {?MODULE, non_integer_status_codes_are_not_reported, self()},
     Self = self(),
     ok = telemetry:attach_many(
@@ -1294,11 +1304,12 @@ non_integer_status_codes_are_not_reported(_) ->
 %% Kept last: it spends a few of ldclient_sup's restarts.
 start_instance_during_a_restart_keeps_the_instance(_) ->
     Tag = restarting_instance,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     SupName = list_to_atom("ldclient_instance_" ++ atom_to_list(Tag)),
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     register_collector(),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
-    Options = instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled}),
+    Options = instance_options(#{}),
     ok = ldclient:start_instance("", Tag, Options),
     try
         %% Every restart of the event server now fails, slowly. The failure
@@ -1343,6 +1354,7 @@ worker_pids(WorkerSup) ->
 %% attribute failures to it.
 failed_flush_telemetry_carries_the_status_code(_) ->
     Tag = status_code,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     HandlerId = {?MODULE, failed_flush_telemetry_carries_the_status_code, self()},
     Self = self(),
     ok = telemetry:attach_many(
@@ -1380,9 +1392,9 @@ failed_flush_telemetry_carries_the_status_code(_) ->
 %% workers are busy with slow requests and holding retries.
 pool_never_exceeds_its_size(_) ->
     Tag = pool_bound,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_slow_fail),
     Size = 2,
     ok = ldclient:start_instance("", Tag, instance_options(#{
-        events_dispatcher => ldclient_event_dispatch_slow_fail,
         events_batch_size => 1,
         events_flush_workers => Size,
         events_housekeeping_interval_ms => 20
@@ -1414,6 +1426,7 @@ pool_never_exceeds_its_size(_) ->
 %% server crashing instead of flushing must still report them.
 capacity_drops_are_reported_when_the_server_restarts(_) ->
     Tag = drop_restart,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     ServerName = list_to_atom("ldclient_event_server_" ++ atom_to_list(Tag)),
     HandlerId = {?MODULE, capacity_drops_are_reported_when_the_server_restarts, self()},
     Self = self(),
@@ -1496,6 +1509,7 @@ published_counts_only_sent_events(_) ->
 %% is dropped and reported exactly once per batch.
 unencodable_drop_reported_once_across_retry(_) ->
     Tag = retry_once,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     HandlerId = {?MODULE, unencodable_drop_reported_once_across_retry, self()},
     Self = self(),
     ok = telemetry:attach(
@@ -1538,6 +1552,7 @@ count_dropped_reports(Acc) ->
 %% payload id.
 a_worker_lost_before_its_retry_has_its_batch_resent(_) ->
     Tag = retry_lost,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     HandlerId = {?MODULE, a_worker_lost_before_its_retry_has_its_batch_resent, self()},
     Self = self(),
     ok = telemetry:attach(
@@ -1551,7 +1566,7 @@ a_worker_lost_before_its_retry_has_its_batch_resent(_) ->
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     ok = ldclient_event_dispatch_controlled:set(Tag, send_result, {error, temporary, "simulated outage"}),
     register_collector(),
-    ok = ldclient:start_instance("", Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled})),
+    ok = ldclient:start_instance("", Tag, instance_options(#{})),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"retry-lost">>), #{}),
         wait_for_event_count(Tag, 1),
@@ -1581,12 +1596,13 @@ a_worker_lost_before_its_retry_has_its_batch_resent(_) ->
 %% fails too, the batch is not sent a third time.
 a_batch_resent_during_the_retry_delay_is_not_retried_again(_) ->
     Tag = resent_once,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     HandlerId = {?MODULE, a_batch_resent_during_the_retry_delay_is_not_retried_again, self()},
     ok = attach_send_errors(HandlerId),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     ok = ldclient_event_dispatch_controlled:set(Tag, send_result, {error, temporary, "simulated outage"}),
     register_collector(),
-    ok = ldclient:start_instance("", Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled})),
+    ok = ldclient:start_instance("", Tag, instance_options(#{})),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"resent-once">>), #{}),
         wait_for_event_count(Tag, 1),
@@ -1611,13 +1627,14 @@ a_batch_resent_during_the_retry_delay_is_not_retried_again(_) ->
 %% attempts, so the batch is reported as dropped instead of sent a third time.
 a_worker_lost_during_its_retry_has_its_batch_dropped(_) ->
     Tag = retry_in_flight_lost,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     HandlerId = {?MODULE, a_worker_lost_during_its_retry_has_its_batch_dropped, self()},
     ok = attach_send_errors(HandlerId),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     ok = ldclient_event_dispatch_controlled:set(Tag, send_result, {error, temporary, "simulated outage"}),
     ok = ldclient_event_dispatch_controlled:set(Tag, send_delay_ms, 1000),
     register_collector(),
-    ok = ldclient:start_instance("", Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_controlled})),
+    ok = ldclient:start_instance("", Tag, instance_options(#{})),
     try
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"retry-in-flight">>), #{}),
         wait_for_event_count(Tag, 1),
@@ -1680,11 +1697,12 @@ unformattable_events_do_not_lose_the_batch(_) ->
 %% although the dispatcher keeps the key in its state.
 worker_crash_reports_do_not_contain_the_sdk_key(_) ->
     Tag = crash_report_key,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_crash_once),
     SdkKey = "sdk-key-crash-report-5f0c2e",
     HandlerId = crash_report_capture,
     ok = logger:add_handler(HandlerId, ?MODULE, #{config => #{pid => self()}}),
     register_collector(),
-    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_crash_once})),
+    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{})),
     try
         [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"crash-report">>), #{}),
@@ -1708,11 +1726,14 @@ worker_crash_reports_do_not_contain_the_sdk_key(_) ->
 
 %% The httpc dispatcher keeps the SDK key in its request headers. A worker's
 %% status, formatted like its crash report, shows its state without the key.
+%% The suite names no test dispatcher for this tag, so the instance uses the
+%% httpc dispatcher.
 worker_status_does_not_contain_the_sdk_key(_) ->
     Tag = status_key,
     SdkKey = "sdk-key-status-8d41a7",
-    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{events_dispatcher => ldclient_event_dispatch_httpc})),
+    ok = ldclient:start_instance(SdkKey, Tag, instance_options(#{})),
     try
+        ldclient_event_dispatch_httpc = ldclient_config:get_value(Tag, events_dispatcher),
         [Worker] = worker_pids(ldclient_event_worker_sup:get_sup_name(Tag)),
         Status = sys:get_status(Worker),
         true = contains(Status, "/bulk"),
@@ -1726,6 +1747,7 @@ worker_status_does_not_contain_the_sdk_key(_) ->
 %% batch and sends it.
 an_idle_worker_hibernates_and_sends_the_next_batch(_) ->
     Tag = hibernating_worker,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
     register_collector(),
     ok = ldclient:start_instance("", Tag, instance_options(#{})),
     try
@@ -2236,9 +2258,10 @@ start_controlled(Tag, Settings) ->
     start_controlled(Tag, Settings, #{}).
 
 start_controlled(Tag, Settings, Extra) ->
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_controlled),
     ok = ldclient_event_dispatch_controlled:reset(Tag),
     maps:foreach(fun(Key, Value) -> ok = ldclient_event_dispatch_controlled:set(Tag, Key, Value) end, Settings),
-    ldclient:start_instance("", Tag, instance_options(Extra#{events_dispatcher => ldclient_event_dispatch_controlled})).
+    ldclient:start_instance("", Tag, instance_options(Extra)).
 
 stop_controlled(Tag) ->
     _ = (catch ldclient:stop_instance(Tag)),
@@ -2443,7 +2466,6 @@ receive_events() ->
 instance_options(Extra) ->
     maps:merge(#{
         stream => false,
-        events_dispatcher => ldclient_event_dispatch_test,
         polling_update_requestor => ldclient_update_requestor_test,
         events_capacity => 100,
         events_inbox_capacity => 1000,

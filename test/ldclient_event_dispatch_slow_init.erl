@@ -10,7 +10,7 @@
 
 -behaviour(ldclient_event_dispatch).
 
--export([init/2, send/4]).
+-export([init/2, send/5]).
 
 -define(INIT_DELAY_MS, 300).
 
@@ -19,7 +19,8 @@ init(Tag, SdkKey) ->
     timer:sleep(?INIT_DELAY_MS),
     ldclient_event_dispatch_test:init(Tag, SdkKey).
 
--spec send(State :: any(), OutputEvents :: list(), PayloadId :: uuid:uuid(), Uri :: string()) ->
-    {ok, integer()} | {error, temporary, string()}.
-send(State, OutputEvents, PayloadId, Uri) ->
-    ldclient_event_dispatch_test:send(State, OutputEvents, PayloadId, Uri).
+-spec send(State :: any(), Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
+    ldclient_event_dispatch:send_result().
+send(State, Body, Headers, PayloadId, Uri) ->
+    ldclient_event_dispatch_test:send(State, Body, Headers, PayloadId, Uri).
