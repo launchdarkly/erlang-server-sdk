@@ -47,6 +47,10 @@
 
 -type attribute_key() :: binary() | key | kind | anonymous | private_attributes | name.
 %% Attribute keys must be binary() strings. They should not be empty, and they must not be `<<"_meta">>'.
+%%
+%% Set key, kind, anonymous and name at the top level of the context, not in the attributes map.
+%% Evaluation uses the top-level values. Analytics events leave out attributes named key, kind, anonymous
+%% or _meta, as binaries or atoms. They also leave out a name attribute when the context has a top-level name.
 -type attribute_map() :: #{attribute_key() => attribute_value()}.
 
 -type kind_value() :: binary().

@@ -21,6 +21,7 @@
     add_identify_events/1,
     add_custom_events/1,
     add_custom_events_redacts_anonymous_context/1,
+    field_attributes_do_not_replace_context_fields_in_events/1,
     auto_flush/1,
     exceed_capacity/1,
     fail_and_retry/1,
@@ -44,6 +45,7 @@ all() ->
         add_identify_events,
         add_custom_events,
         add_custom_events_redacts_anonymous_context,
+        field_attributes_do_not_replace_context_fields_in_events,
         auto_flush,
         exceed_capacity,
         fail_and_retry,
@@ -882,6 +884,41 @@ add_custom_events_redacts_anonymous_context(_) ->
     3 = map_size(MultiUserContext),
     %% Multi-kind non-anonymous org kind is untouched (no _meta, attribute intact).
     2 = map_size(MultiOrgContext).
+
+field_attributes_do_not_replace_context_fields_in_events(_) ->
+    Attributes = #{<<"key">> => <<"other-key">>, kind => <<"org">>, <<"anonymous">> => true, name => <<"Other">>,
+        <<"_meta">> => #{}, <<"email">> => <<"e">>},
+    Single = #{kind => <<"user">>, key => <<"user-key-fields">>, name => <<"Sandy">>, attributes => Attributes},
+    Multi = #{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key-fields">>, name => <<"Sandy">>, attributes => Attributes},
+        <<"org">> => #{key => <<"org-key-fields">>, attributes => #{<<"key">> => <<"other-key">>}}
+    },
+    ExpectedUser = #{<<"key">> => <<"user-key-fields">>, <<"name">> => <<"Sandy">>, <<"email">> => <<"e">>},
+    ExpectedSingle = ExpectedUser#{<<"kind">> => <<"user">>},
+    ExpectedMulti = #{
+        <<"kind">> => <<"multi">>,
+        <<"user">> => ExpectedUser,
+        <<"org">> => #{<<"key">> => <<"org-key-fields">>}
+    },
+    ExpectedSingleNames = #{<<"user">> => [<<"key">>, kind, <<"anonymous">>, name, <<"_meta">>]},
+    ExpectedMultiNames = ExpectedSingleNames#{<<"org">> => [<<"key">>]},
+    %% Send an identify event and a custom event for each context, and flush them.
+    {{Events, _}, Warnings} = ldclient_test_utils:removed_attribute_warnings(fun() ->
+        register_event_forwarding_process(),
+        ok = ldclient:identify(Single),
+        ok = ldclient:track(<<"event-key">>, Single, #{}),
+        ok = ldclient:identify(Multi),
+        ok = ldclient:track(<<"event-key">>, Multi, #{}),
+        ok = ldclient_event_server:flush(default),
+        receive_events()
+    end),
+    %% Each event context uses the context fields and leaves out the attributes with field names.
+    [<<"identify">>, <<"custom">>, <<"identify">>, <<"custom">>] = [Kind || #{<<"kind">> := Kind} <- Events],
+    [ExpectedSingle, ExpectedSingle, ExpectedMulti, ExpectedMulti] = [Context || #{<<"context">> := Context} <- Events],
+    %% The event processor logs one warning for each event that it formats.
+    ExpectedWarnings = lists:sort([ExpectedSingleNames, ExpectedSingleNames, ExpectedMultiNames, ExpectedMultiNames]),
+    ExpectedWarnings = lists:sort([Names || {Names, _Text} <- Warnings]).
 
 auto_flush(_) ->
     Event1 = ldclient_event:new_identify(

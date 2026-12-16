@@ -74,6 +74,7 @@
     malformed_segment_rollout/1,
     detects_circular_reference/1,
     no_events_for_invalid_context/1,
+    field_attributes_do_not_change_evaluation/1,
     unknown_flag_with_invalid_context/1,
     invalid_context_does_not_crash_the_event_server/1,
     exception_with_invalid_context_sends_no_event/1
@@ -148,6 +149,7 @@ all() ->
         malformed_segment_rollout,
         detects_circular_reference,
         no_events_for_invalid_context,
+        field_attributes_do_not_change_evaluation,
         unknown_flag_with_invalid_context,
         invalid_context_does_not_crash_the_event_server,
         exception_with_invalid_context_sends_no_event
@@ -1324,6 +1326,70 @@ detects_circular_reference(_) ->
 no_events_for_invalid_context(_) ->
     {{null,"foo",{error,user_not_specified}}, []} =
         ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, #{}, "foo").
+
+field_attributes_do_not_change_evaluation(_) ->
+    %% A separate instance keeps these flags out of the stores that other tests use.
+    ok = ldclient:start_instance("", field_rules, #{stream => false,
+        polling_update_requestor => ldclient_update_requestor_test}),
+    %% Each flag has one rule that matches one context field.
+    Rules = [
+        {<<"field-rule-key">>, <<"key">>, <<"user-key">>},
+        {<<"field-rule-kind">>, <<"kind">>, <<"user">>},
+        {<<"field-rule-name">>, <<"name">>, <<"Sandy">>},
+        {<<"field-rule-anonymous">>, <<"anonymous">>, true}
+    ],
+    lists:foreach(fun({FlagKey, Attribute, Value}) ->
+        Flag = #{
+            <<"key">> => FlagKey,
+            <<"version">> => 1,
+            <<"on">> => true,
+            <<"salt">> => <<"salt">>,
+            <<"variations">> => [true, false],
+            <<"offVariation">> => 1,
+            <<"fallthrough">> => #{<<"variation">> => 1},
+            <<"targets">> => [],
+            <<"prerequisites">> => [],
+            <<"rules">> => [#{
+                <<"id">> => <<"rule-id">>,
+                <<"variation">> => 0,
+                <<"clauses">> => [#{
+                    <<"contextKind">> => <<"user">>,
+                    <<"attribute">> => Attribute,
+                    <<"op">> => <<"in">>,
+                    <<"values">> => [Value],
+                    <<"negate">> => false
+                }]
+            }]
+        },
+        PatchData = jsx:encode(#{<<"path">> => <<"/flags/", FlagKey/binary>>, <<"data">> => Flag}),
+        ok = ldclient_update_stream_server:process_event(#{event => <<"patch">>, data => PatchData},
+            ldclient_storage_ets, field_rules)
+    end, Rules),
+    Fields = #{kind => <<"user">>, key => <<"user-key">>, name => <<"Sandy">>, anonymous => true},
+    Contexts = lists:flatmap(fun(Attributes) ->
+        Single = Fields#{attributes => Attributes},
+        Multi = #{
+            kind => <<"multi">>,
+            <<"user">> => maps:remove(kind, Single),
+            <<"org">> => #{key => <<"org-key">>, attributes => Attributes}
+        },
+        [Single, Multi]
+    end, [
+        #{},
+        #{<<"key">> => <<"other-key">>, <<"kind">> => <<"org">>, <<"name">> => <<"Other">>,
+            <<"anonymous">> => false, <<"_meta">> => #{}},
+        #{key => <<"other-key">>, kind => <<"org">>, name => <<"Other">>, anonymous => false, '_meta' => #{}}
+    ]),
+    lists:foreach(fun(Context) ->
+        %% Evaluate each flag with the context.
+        Results = [ldclient_eval:flag_key_for_context(field_rules, FlagKey, Context, "foo") || {FlagKey, _, _} <- Rules],
+        %% The context is valid. Each rule matches the context field, with or without attributes of the same name.
+        true = ldclient_context:is_valid(Context, false),
+        lists:foreach(fun(Result) ->
+            {{0, true, {rule_match, 0, <<"rule-id">>}}, [#{type := feature_request, context := Context}]} = Result
+        end, Results)
+    end, Contexts),
+    ok = ldclient:stop_instance(field_rules).
 
 unknown_flag_with_invalid_context(_) ->
     %% The unknown-flag and deleted-flag paths used to create an event carrying
