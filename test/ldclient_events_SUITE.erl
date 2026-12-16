@@ -27,6 +27,8 @@
     payload_id_differs/1,
     add_flag_eval_events_flush_in_experiment_fallthrough/1,
     add_flag_eval_events_flush_in_experiment_rule_match/1,
+    map_without_kind_creates_no_events/1,
+    empty_key_creates_no_events/1,
     flush_sends_the_events_of_the_default_instance/1,
     flush_sends_the_events_of_a_named_instance/1
 ]).
@@ -52,6 +54,8 @@ all() ->
         payload_id_differs,
         add_flag_eval_events_flush_in_experiment_fallthrough,
         add_flag_eval_events_flush_in_experiment_rule_match,
+        map_without_kind_creates_no_events,
+        empty_key_creates_no_events,
         flush_sends_the_events_of_the_default_instance,
         flush_sends_the_events_of_a_named_instance
     ].
@@ -291,6 +295,12 @@ register_event_forwarding_process() ->
     ErPid = spawn(fun() -> receive ErEvents -> TestPid ! ErEvents end end),
     true = register(ldclient_test_events, ErPid).
 
+%% A user context with first and last name attributes.
+tester_context(Key) ->
+    ldclient_context:set(<<"firstName">>, <<"Tester">>,
+        ldclient_context:set(<<"lastName">>, <<"Testerson">>,
+            ldclient_context:new(Key))).
+
 
 %%====================================================================
 %% Tests
@@ -303,7 +313,7 @@ add_flag_eval_events_flush_with_track(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-track">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-track">>),
         target_match,
         Flag
     ),
@@ -365,7 +375,7 @@ add_flag_eval_events_flush_with_track_no_reasons(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-track-no-reasons">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-track-no-reasons">>),
         target_match,
         Flag
     ),
@@ -426,7 +436,7 @@ add_flag_eval_events_flush_with_track_experimentation_rule(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-track-experimentation-rule">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-track-experimentation-rule">>),
         {rule_match, 0, <<"12345">>},
         Flag
     ),
@@ -488,7 +498,7 @@ add_flag_eval_events_flush_with_track_experimentation_fallthrough(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-track-experimentation-fallthrough">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-track-experimentation-fallthrough">>),
         fallthrough,
         Flag
     ),
@@ -550,7 +560,7 @@ add_flag_eval_events_flush_no_track(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-no-track">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-no-track">>),
         target_match,
         Flag
     ),
@@ -592,7 +602,7 @@ add_flag_eval_events_flush_no_track(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-no-track">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-no-track">>),
         target_match,
         Flag
     ),
@@ -627,7 +637,7 @@ add_flag_eval_events_with_debug(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-debug">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-debug">>),
         target_match,
         Flag
     ),
@@ -690,7 +700,7 @@ add_flag_eval_events_with_debug_track_events(_) ->
         5,
         <<"variation-value-5">>,
         <<"default-value">>,
-        ldclient_context:new_from_user(#{key => <<"12345-debug">>, first_name => <<"Tester">>, last_name => <<"Testerson">>}),
+        tester_context(<<"12345-debug">>),
         target_match,
         Flag
     ),
@@ -740,10 +750,8 @@ add_flag_eval_events_with_debug_track_events(_) ->
     ] = ActualEvents.
 
 add_identify_events(_) ->
-    Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(
-        #{key => <<"12345">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
-    Event2 = ldclient_event:new_identify(ldclient_context:new_from_user(
-        #{key => <<"abcde">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+    Event1 = ldclient_event:new_identify(tester_context(<<"12345">>)),
+    Event2 = ldclient_event:new_identify(tester_context(<<"abcde">>)),
     Events = [Event1, Event2],
     {ActualEvents, _} = send_await_events(Events, #{flush => true}),
     [
@@ -773,13 +781,13 @@ add_identify_events(_) ->
 
 add_custom_events(_) ->
     Event1 = ldclient_event:new_custom(<<"event-foo">>,
-        ldclient_context:new_from_user(#{key => <<"123456">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})
+        tester_context(<<"123456">>)
         , #{k1 => <<"v1">>}),
     Event2 = ldclient_event:new_custom(<<"event-bar">>,
-        ldclient_context:new_from_user(#{key => <<"abcdef">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})
+        tester_context(<<"abcdef">>)
         , #{k2 => <<"v2">>}),
     Event3 = ldclient_event:new_custom(<<"event-baz">>,
-        ldclient_context:new_from_user(#{key => <<"987656">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})
+        tester_context(<<"987656">>)
         , #{k3 => <<"v3">>}, 123),
     Events = [Event1, Event2, Event3],
     {ActualEvents, _} = send_await_events(Events, #{flush => true}),
@@ -889,9 +897,9 @@ add_custom_events_redacts_anonymous_context(_) ->
 
 auto_flush(_) ->
     Event1 = ldclient_event:new_identify(
-        ldclient_context:new_from_user(#{key => <<"12345">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+        tester_context(<<"12345">>)),
     Event2 = ldclient_event:new_identify(
-        ldclient_context:new_from_user(#{key => <<"abcde">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+        tester_context(<<"abcde">>)),
     Events = [Event1, Event2],
     {ActualEvents, _} = send_await_events(Events, #{flush => false}, another1),
     [
@@ -908,9 +916,9 @@ auto_flush(_) ->
     ] = ActualEvents.
 
 exceed_capacity(_) ->
-    Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"foo">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
-    Event2 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"bar">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
-    Event3 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"baz">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+    Event1 = ldclient_event:new_identify(tester_context(<<"foo">>)),
+    Event2 = ldclient_event:new_identify(tester_context(<<"bar">>)),
+    Event3 = ldclient_event:new_identify(tester_context(<<"baz">>)),
     Events = [Event1, Event2, Event3],
     {ActualEvents, _} = send_await_events(Events, #{flush => true}, another1),
     [
@@ -927,8 +935,8 @@ exceed_capacity(_) ->
     ] = ActualEvents.
 
 fail_and_retry(_) ->
-    Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"foo">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
-    Event2 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"bar">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+    Event1 = ldclient_event:new_identify(tester_context(<<"foo">>)),
+    Event2 = ldclient_event:new_identify(tester_context(<<"bar">>)),
     Events = [Event1, Event2],
     % Await and match events and payload ID (first try)
     {ActualEvents, PayloadId} = send_await_events(Events, #{flush => true}, failer),
@@ -948,7 +956,7 @@ fail_and_retry(_) ->
     {ActualEvents, PayloadId} = await_events().
 
 payload_id_differs(_) ->
-    Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"foo">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+    Event1 = ldclient_event:new_identify(tester_context(<<"foo">>)),
     % Await and match events and payload ID (first try)
     {ActualEvents1, PayloadId1} = send_await_events([Event1], #{flush => true}),
     [
@@ -958,7 +966,7 @@ payload_id_differs(_) ->
             <<"creationDate">> := _
         }
     ] = ActualEvents1,
-    Event2 = ldclient_event:new_identify(ldclient_context:new_from_user(#{key => <<"bar">>, first_name => <<"Tester">>, last_name => <<"Testerson">>})),
+    Event2 = ldclient_event:new_identify(tester_context(<<"bar">>)),
     {ActualEvents2, PayloadId2} = send_await_events([Event2], #{flush => true}),
     [
         #{
@@ -1069,12 +1077,66 @@ add_flag_eval_events_flush_in_experiment_rule_match(_) ->
         }
     ] = ActualEvents.
 
+map_without_kind_creates_no_events(_) ->
+    %% A map without a kind is not a context. Maps in the legacy user format are not converted.
+    MapsWithoutKind = [
+        #{key => <<"no-kind">>},
+        #{key => <<"no-kind">>, name => <<"Tester">>, first_name => <<"Tester">>,
+            custom => #{<<"kind">> => <<"org">>}, private_attribute_names => [<<"name">>]},
+        #{<<"key">> => <<"no-kind">>, <<"custom">> => #{<<"key">> => <<"other-key">>}}
+    ],
+    %% new_from_map/1 does not give a kind to these maps.
+    ContextsFromMaps = [ldclient_context:new_from_map(Map) || Map <- MapsWithoutKind],
+    register_event_forwarding_process(),
+    lists:foreach(fun(Map) ->
+        false = ldclient:variation(<<"abc">>, Map, false),
+        {null, false, {error, user_not_specified}} = ldclient:variation_detail(<<"abc">>, Map, false),
+        ok = ldclient:identify(Map),
+        ok = ldclient:track(<<"event-foo">>, Map, #{}),
+        ok = ldclient:track_metric(<<"event-foo">>, Map, #{}, 1)
+    end, MapsWithoutKind ++ ContextsFromMaps),
+    %% A valid context makes the flush send a payload. The payload holds only its event.
+    ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
+    ok = ldclient_event_server:flush(default),
+    {[
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{<<"key">> := <<"valid-key">>, <<"kind">> := <<"user">>}
+        }
+    ], _} = receive_events().
+
+%% A context with an empty key is not valid, and neither is a multi-context
+%% with an empty key in one of its contexts. Evaluations and the event
+%% functions create no events for them.
+empty_key_creates_no_events(_) ->
+    ContextsWithEmptyKey = [
+        #{kind => <<"user">>, key => <<>>},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<>>}, <<"org">> => #{key => <<"org-key">>}}
+    ],
+    register_event_forwarding_process(),
+    lists:foreach(fun(Context) ->
+        false = ldclient:variation(<<"abc">>, Context, false),
+        {null, false, {error, user_not_specified}} = ldclient:variation_detail(<<"abc">>, Context, false),
+        ok = ldclient:identify(Context),
+        ok = ldclient:track(<<"event-foo">>, Context, #{}),
+        ok = ldclient:track_metric(<<"event-foo">>, Context, #{}, 1)
+    end, ContextsWithEmptyKey),
+    %% A valid context makes the flush send a payload. The payload holds only its event.
+    ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
+    ok = ldclient_event_server:flush(default),
+    {[
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{<<"key">> := <<"valid-key">>, <<"kind">> := <<"user">>}
+        }
+    ], _} = receive_events().
+
 %% The flush waits for the delivery, so the payload is in the mailbox when the
 %% call returns. Only a periodic flush between the two calls could send it
 %% instead.
 flush_sends_the_events_of_the_default_instance(_) ->
     true = register(ldclient_test_events, self()),
-    ok = ldclient:identify(#{key => <<"flush-default">>}),
+    ok = ldclient:identify(ldclient_context:new(<<"flush-default">>)),
     %% Flush the default instance, and wait for the delivery.
     ok = ldclient:flush(5000),
     %% The payload was sent before the call returned.
@@ -1099,7 +1161,7 @@ flush_sends_the_events_of_a_named_instance(_) ->
     }),
     try
         register_event_forwarding_process(),
-        ok = ldclient:identify(#{key => <<"flush-named">>}, Tag),
+        ok = ldclient:identify(ldclient_context:new(<<"flush-named">>), Tag),
         ok = ldclient:flush(async, Tag),
         {ActualEvents, _} = receive_events(),
         [

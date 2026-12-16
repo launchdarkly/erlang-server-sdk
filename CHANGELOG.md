@@ -2,6 +2,26 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [4.0.0-alpha.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.1...v4.0.0-alpha.1) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* scalable, non-blocking event pipeline with a pooled autoscaling dispatcher ([#202](https://github.com/launchdarkly/erlang-server-sdk/issues/202))
+* Require Erlang/OTP 27 or later ([#239](https://github.com/launchdarkly/erlang-server-sdk/issues/239))
+* Migrate from error_logger to OTP logger module ([#173](https://github.com/launchdarkly/erlang-server-sdk/issues/173))
+
+### Features
+
+* Migrate from error_logger to OTP logger module ([#173](https://github.com/launchdarkly/erlang-server-sdk/issues/173)) ([066c2f4](https://github.com/launchdarkly/erlang-server-sdk/commit/066c2f481c1ebd46cdeb39db4674091329916fbb))
+* Require Erlang/OTP 27 or later ([#239](https://github.com/launchdarkly/erlang-server-sdk/issues/239)) ([caeb73d](https://github.com/launchdarkly/erlang-server-sdk/commit/caeb73d6962de602c7fdd4723d0927467a9e56ad))
+* scalable, non-blocking event pipeline with a pooled autoscaling dispatcher ([#202](https://github.com/launchdarkly/erlang-server-sdk/issues/202)) ([cf6d9f3](https://github.com/launchdarkly/erlang-server-sdk/commit/cf6d9f31ada80d1cd9fdba0ff693129dac6e7db5))
+
+
+### Bug Fixes
+
+* match numeric values by value in the in operator ([#236](https://github.com/launchdarkly/erlang-server-sdk/issues/236)) ([71a8b05](https://github.com/launchdarkly/erlang-server-sdk/commit/71a8b053034efc1f7932edef675ceae982ca3022))
+
 ## [3.13.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.0...v3.13.1) (2026-12-01)
 
 

@@ -97,9 +97,9 @@ stream_sse_timeout(_) ->
     ok = ldclient:start_instance("sdk-timeout", sdk_options("prefixD")),
 
     % Evaluation before redis has been initialized.
-    {null,foo,{error,client_not_ready}} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
-    #{flag_values := #{}} = ldclient:all_flags_state(#{key => <<"123">>}),
-    #{<<"$flagsState">> := #{},<<"$valid">> := false} = ldclient:all_flags_state(#{key => <<"123">>}, #{}, default),
+    {null,foo,{error,client_not_ready}} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
+    #{flag_values := #{}} = ldclient:all_flags_state(ldclient_context:new(<<"123">>)),
+    #{<<"$flagsState">> := #{},<<"$valid">> := false} = ldclient:all_flags_state(ldclient_context:new(<<"123">>), #{}, default),
 
     % Wait for SDK to initialize and process initial payload from server
     timer:sleep(6500),
@@ -108,20 +108,20 @@ stream_sse_timeout(_) ->
     [{FlagSimpleKey, ParsedFlagSimpleMap}] = ldclient_storage_redis:all(default, features),
     [] = ldclient_storage_redis:all(default, segments),
     % Evaluation after SDK is initialized should return an expected flag variation value
-    {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo),
+    {0, true, fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo),
 
     % Start a second instance that uses the already initialized redis DB (PrefixD$inited is present).
     ok = ldclient:start_instance("sdk-timeout", with_init_redis, sdk_options("prefixD")),
     % Evaluation before SDK is initialized, but after the redis store has been initialized, should return
     % the cached values.
-    {0,true,fallthrough} = ldclient:variation_detail(<<"abc">>, #{key => <<"123">>}, foo, with_init_redis),
-    #{flag_values := #{<<"abc">> := true}} = ldclient:all_flags_state(#{key => <<"123">>}, with_init_redis),
+    {0,true,fallthrough} = ldclient:variation_detail(<<"abc">>, ldclient_context:new(<<"123">>), foo, with_init_redis),
+    #{flag_values := #{<<"abc">> := true}} = ldclient:all_flags_state(ldclient_context:new(<<"123">>), with_init_redis),
     #{<<"$flagsState">> :=
     #{<<"abc">> :=
     #{<<"reason">> := #{kind := <<"FALLTHROUGH">>},
         <<"trackEvents">> := true,<<"variation">> := 0,
         <<"version">> := 5}},
-        <<"$valid">> := true,<<"abc">> := true} = ldclient:all_flags_state(#{key => <<"123">>}, #{with_reasons => true}, with_init_redis),
+        <<"$valid">> := true,<<"abc">> := true} = ldclient:all_flags_state(ldclient_context:new(<<"123">>), #{with_reasons => true}, with_init_redis),
 
     % Client should not be initialized yet.
     false = ldclient:initialized(with_init_redis),
