@@ -6,7 +6,7 @@
 
 -module(ldclient_update_testdata_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -35,7 +35,7 @@
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    ?LOG_INFO("Starting testdata update server for ~p", [Tag], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting testdata update server for ~p", [Tag]),
     gen_server:start_link(?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -76,7 +76,7 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, #{ tag := Tag, test_data_server := TestDataServer }) ->
-    ?LOG_INFO("Terminating, reason: ~p; Pid: ~p", [Reason, self()], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating, reason: ~p; Pid: ~p", [Reason, self()]),
     gen_server:call(TestDataServer, {unregister_instance, Tag}),
     ok.
 

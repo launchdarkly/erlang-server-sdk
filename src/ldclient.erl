@@ -9,6 +9,13 @@
 %% simultaneously access more than one environment. Do not start an instance
 %% every time you need to make a variation or other SDK call.
 %%
+%% == Logging ==
+%%
+%% The SDK logs through the OTP `logger' module, and it does not set a
+%% domain. To change the level of the SDK's log events, use
+%% `logger:set_application_level/2' with the `ldclient' application. To
+%% handle the events in your own module, see {@link ldclient_logger}.
+%%
 %% == Analytics events ==
 %%
 %% Evaluations and the `identify' and `track' calls do not wait for the
@@ -63,7 +70,7 @@
 
 -module(ldclient).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 %% API
 -export([start_instance/1]).
@@ -349,8 +356,8 @@ when_is_valid_context(Function, Context, Fun) ->
     case ldclient_context:validate(Context) of
         ok -> Fun();
         {error, Description} ->
-            ?LOG_WARNING("~p called with an invalid context (~s); the SDK does not send an event",
-                [Function, Description], #{domain => [ldclient]})
+            ?LD_LOG_WARNING("~p called with an invalid context (~s); the SDK does not send an event",
+                [Function, Description])
     end.
 
 %% @doc Emit the flag evaluation timing event.

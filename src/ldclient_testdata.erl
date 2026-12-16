@@ -42,7 +42,7 @@
 
 -module(ldclient_testdata).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -274,7 +274,7 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, _State) ->
-    ?LOG_INFO("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating, reason: ~p; Pid none", [Reason]),
     ok.
 
 %% @doc
