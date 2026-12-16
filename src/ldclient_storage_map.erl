@@ -13,7 +13,7 @@
 -define(CHILD(Id, Module, Args, Type), {Id, {Module, start_link, Args}, permanent, 5000, Type, [Module]}).
 
 %% Behavior callbacks
--export([init/3]).
+-export([child_specs/1]).
 -export([create/2]).
 -export([empty/2]).
 -export([get/3]).
@@ -21,27 +21,17 @@
 -export([upsert/3]).
 -export([upsert_clean/3]).
 -export([delete/3]).
--export([terminate/1]).
 
 %%===================================================================
 %% Behavior callbacks
 %%===================================================================
 
--spec init(SupRef :: atom(), Tag :: atom(), Options :: list()) ->
-    ok.
-init(SupRef, Tag, _) ->
+-spec child_specs(Tag :: atom()) -> [supervisor:child_spec()].
+child_specs(Tag) ->
     SupRegName = get_local_reg_name(supervisor, Tag),
     WorkerRegName = get_local_reg_name(worker, Tag),
-    StorageSup = ?CHILD(ldclient_storage_map_sup, ldclient_storage_map_sup, [SupRegName, WorkerRegName, Tag], supervisor),
-    {ok, _} = supervisor:start_child(SupRef, StorageSup),
-    % Pre-create features and segments buckets
-    ok = create(Tag, features),
-    ok = create(Tag, segments),
-    Reload = ldclient_update_processor_state:get_storage_initialized_state(Tag),
-    case Reload of
-        reload -> ok = ldclient_updater:stop(list_to_atom("ldclient_instance_stream_" ++ atom_to_list(Tag)));
-        _ -> ok
-    end.
+    % The server creates the features and segments buckets when it starts.
+    [?CHILD(ldclient_storage_map_sup, ldclient_storage_map_sup, [SupRegName, WorkerRegName, Tag], supervisor)].
 
 -spec create(Tag :: atom(), Bucket :: atom()) ->
     ok |
@@ -91,9 +81,6 @@ upsert_clean(Tag, Bucket, Items) ->
 delete(Tag, Bucket, Key) ->
     ServerRef = get_local_reg_name(worker, Tag),
     ldclient_storage_map_server:delete(ServerRef, Bucket, Key).
-
--spec terminate(Tag :: atom()) -> ok.
-terminate(_Tag) -> ok.
 
 %%===================================================================
 %% Internal functions

@@ -11,27 +11,27 @@
 -define(CHILD(Id, Module, Args, Type), {Id, {Module, start_link, Args}, permanent, 5000, Type, [Module]}).
 
 %% Behavior callbacks
--export([init/3]).
+-export([child_spec/1]).
 -export([create/4]).
 -export([empty/4]).
 -export([get/5]).
 -export([upsert/5]).
 -export([upsert_clean/5]).
 -export([delete/5]).
--export([terminate/1]).
 
 %%===================================================================
 %% Behavior callbacks
 %%===================================================================
 
--spec init(SupRef :: atom(), Tag :: atom(), Options :: list()) ->
-    ok.
-init(SupRef, Tag, _) ->
+%% @doc The child spec of the cache supervisor for an instance
+%%
+%% A store that uses the cache adds this child spec to its own child specs.
+%% @end
+-spec child_spec(Tag :: atom()) -> supervisor:child_spec().
+child_spec(Tag) ->
     SupRegName = get_local_reg_name(supervisor, Tag),
     WorkerRegName = get_local_reg_name(worker, Tag),
-    StorageCacheSup = ?CHILD(ldclient_storage_cache_sup, ldclient_storage_cache_sup, [SupRegName, WorkerRegName, Tag], supervisor),
-    {ok, _} = supervisor:start_child(SupRef, StorageCacheSup),
-    ok.
+    ?CHILD(ldclient_storage_cache_sup, ldclient_storage_cache_sup, [SupRegName, WorkerRegName, Tag], supervisor).
 
 -spec create(Tag :: atom(), Bucket :: atom(), ServerRef :: atom(), StorageBackend :: atom()) ->
     ok |
@@ -85,9 +85,6 @@ delete(Tag, Bucket, Key, ServerRef, StorageBackend) ->
     LocalServerRef = get_local_reg_name(worker, Tag),
     ok =ldclient_storage_cache_server:delete(LocalServerRef, Bucket, Key),
     StorageBackend:delete(ServerRef, Bucket, Key).
-
--spec terminate(Tag :: atom()) -> ok.
-terminate(_Tag) -> ok.
 
 %%===================================================================
 %% Internal functions

@@ -47,7 +47,7 @@
 -behaviour(gen_server).
 
 %% Supervision
--export([start_link/1, init/1, child_spec/2]).
+-export([start_link/1, init/1, child_spec/2, get_ref/1]).
 
 %% Behavior callbacks
 -export([code_change/3, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
@@ -206,6 +206,7 @@ update(Tag, Flag) ->
 %% @end
 -spec handle_call(Request :: term(), From :: from(), State :: state()) ->
     {reply, Reply :: term(), NewState :: state()} |
+    {noreply, NewState :: state()} |
     {stop, normal, {error, atom(), term()}, state()}.
 
 handle_call({flag, FlagName}, _From, State) ->
@@ -239,12 +240,16 @@ handle_call({update, FlagBuilder}, _From, State) ->
     {reply, ok, NewState};
 
 
-handle_call({register_instance, Tag}, _From, State = #{instances := Tags, current_flags := Flags}) ->
+handle_call({register_instance, Tag}, From, State = #{instances := Tags, current_flags := Flags}) ->
+    %% The update processor of the instance calls this from its init. Answer
+    %% first, so that a slow store does not delay the start of the instance.
+    %% Later requests to this server wait until the flags are in the store.
+    gen_server:reply(From, ok),
     NewState = State#{ instances := [Tag|Tags] },
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
     ok = FeatureStore:upsert_clean(Tag, features, Flags),
     ldclient_update_processor_state:set_initialized_state(Tag, true),
-    {reply, ok, NewState};
+    {noreply, NewState};
 
 handle_call({unregister_instance, Tag}, _From, State = #{instances := Tags}) ->
     NewInstances = lists:delete(Tag, Tags),

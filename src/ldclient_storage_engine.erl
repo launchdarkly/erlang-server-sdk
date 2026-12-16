@@ -14,13 +14,35 @@
 
 -export_type([event_operation/0]).
 
-%% `init' gets called during startup. Typically storage engine would initialize
-%% here. E.g. start application, supervisor, workers, establish connections, or
-%% any other initialization resources as needed.
-%% It is expected that `features' and `segments' buckets will be reachable after
-%% initialization, which should also be accounted for here.
--callback init(SupRef :: atom(), Tag :: atom(), Options :: list()) ->
-    ok.
+%% `child_specs' returns the child specs of the processes that the storage
+%% engine needs for the instance `Tag'. The instance supervisor of `Tag' calls
+%% this function each time it starts. It starts these children first, in the
+%% order of the list, and then the update processor and the event processes.
+%%
+%% The `features' and `segments' buckets must be reachable when the children
+%% have started. The update processor writes to them as soon as it starts.
+%%
+%% The strategy of the instance supervisor is `rest_for_one'. When a child of
+%% the storage engine exits, the supervisor restarts it, and then the children
+%% after it. The update processor restarts too, so it loads all data into the
+%% new store. If the children exit more than 10 times in 60 seconds, the whole
+%% instance restarts.
+%%
+%% Rules for the children:
+%%
+%% - A child must start quickly. The SDK starts the instances of all tags one
+%%   at a time, so a slow start delays the starts and stops of other tags.
+%%   Connect to a database after the start, for example in
+%%   `handle_continue/2', or connect on the first request.
+%% - Clean up in the `terminate' callbacks of the children. The SDK stops an
+%%   instance with `supervisor:terminate_child/2', which stops the children in
+%%   the reverse order of the list. A worker must trap exits to run
+%%   `terminate' at that time.
+%% - The child ids must be unique in the list, and must differ from
+%%   `ldclient_update_sup' and `ldclient_event_sup'.
+%% - A child can read the settings of the instance with
+%%   `ldclient_config:get_value/2'.
+-callback child_specs(Tag :: atom()) -> [supervisor:child_spec()].
 
 %% `create' must create a named bucket with a given atom. It must return
 %% `already_exists' error if the bucket by that name was previously created.
@@ -62,7 +84,3 @@
 -callback delete(Tag:: atom(), Bucket :: atom(), Key :: binary()) ->
     ok
     | {error, bucket_not_found, string()}.
-
-%% `terminate' is the opposite of `init'. It is expected to clean up any
-%% resources and fully shut down the storage backend.
--callback terminate(Tag :: atom()) -> ok.

@@ -44,16 +44,18 @@ start_link(Tag) ->
 init([Tag]) ->
     % Need to trap exit so supervisor:terminate_child calls terminate callback
     process_flag(trap_exit, true),
+    %% The start of the instance adds the test data server to ldclient_sup
+    %% before the instance. This process starts inside a call to
+    %% ldclient_sup, so it cannot add the server itself.
     TestDataInstanceTag = ldclient_config:get_value(Tag, testdata_tag),
-    TestDataServer = case supervisor:start_child(ldclient_sup, ldclient_testdata:child_spec(TestDataInstanceTag, [])) of
-                        {ok, Child} -> Child;
-                        {error, { already_started, Child}} -> Child
-                     end,
+    TestDataServer = ldclient_testdata:get_ref(TestDataInstanceTag),
+    %% The server answers before it writes the flags to the store, so this
+    %% call does not wait for the store.
+    ok = gen_server:call(TestDataServer, {register_instance, Tag}),
     State = #{
       tag => Tag,
       test_data_server => TestDataServer
     },
-    gen_server:call(TestDataServer, {register_instance, Tag}),
     {ok, State}.
 
 %%===================================================================

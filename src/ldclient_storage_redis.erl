@@ -13,7 +13,7 @@
 -define(CHILD(Id, Module, Args, Type), {Id, {Module, start_link, Args}, permanent, 5000, Type, [Module]}).
 
 %% Behavior callbacks
--export([init/3]).
+-export([child_specs/1]).
 -export([create/2]).
 -export([empty/2]).
 -export([get/3]).
@@ -21,7 +21,6 @@
 -export([upsert/3]).
 -export([upsert_clean/3]).
 -export([delete/3]).
--export([terminate/1]).
 -export([set_init/1]).
 -export([get_init/1]).
 
@@ -29,15 +28,17 @@
 %% Behavior callbacks
 %%===================================================================
 
--spec init(SupRef :: atom(), Tag :: atom(), Options :: list()) ->
-    ok.
-init(SupRef, Tag, _) ->
+-spec child_specs(Tag :: atom()) -> [supervisor:child_spec()].
+child_specs(Tag) ->
     SupRegName = get_local_reg_name(supervisor, Tag),
     WorkerRegName = get_local_reg_name(worker, Tag),
-    StorageSup = ?CHILD(ldclient_storage_redis_sup, ldclient_storage_redis_sup, [SupRegName, WorkerRegName, Tag], supervisor),
-    {ok, _} = supervisor:start_child(SupRef, StorageSup),
-    % The Redis server and the cache server start with the features and segments buckets.
-    ok = ldclient_storage_cache:init(SupRef, Tag, []).
+    %% The Redis server and the cache server start with the features and
+    %% segments buckets. The Redis client connects after the start, so an
+    %% unreachable Redis server does not delay the start.
+    [
+        ?CHILD(ldclient_storage_redis_sup, ldclient_storage_redis_sup, [SupRegName, WorkerRegName, Tag], supervisor),
+        ldclient_storage_cache:child_spec(Tag)
+    ].
 
 -spec create(Tag :: atom(), Bucket :: atom()) ->
     ok |
@@ -97,9 +98,6 @@ get_init(Tag) ->
 delete(Tag, Bucket, Key) ->
     ServerRef = get_local_reg_name(worker, Tag),
     ldclient_storage_cache:delete(Tag, Bucket, Key, ServerRef, ldclient_storage_redis_server).
-
--spec terminate(Tag :: atom()) -> ok.
-terminate(_Tag) -> ok.
 
 %%===================================================================
 %% Internal functions
