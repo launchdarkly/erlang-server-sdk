@@ -403,6 +403,25 @@ A multi-context is invalid if one of its contexts has an empty key. In 3.x, the 
 
 `ldclient_context:is_valid/1` replaces `ldclient_context:is_valid/2`. The second argument of `is_valid/2` chose whether an empty key was valid. In 4.0, an empty key always makes a context invalid.
 
+In 4.0, a context is also invalid if its `name` is not a string, and so is a multi-context with such a name in one of its contexts. In 3.x, the SDK accepted any value and sent it in analytics events. `ldclient_context:set/3,4` and `ldclient_context:new_from_map/1` still put any value in the `name` field, and the context is then invalid. A `null` name, which is what JSON `null` decodes to, is the same as no name. The SDK handles such a context as it handles a map without a `kind`, and the warning says `the name of the "user" context is not a string`.
+
+```erlang
+%% In 4.0, this context is invalid: "Sandy" is a list.
+ldclient_context:set(name, "Sandy", ldclient_context:new(<<"user-key-123abc">>)).
+
+%% Use a binary.
+ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"user-key-123abc">>)).
+```
+
+```elixir
+# In 4.0, these contexts are invalid: ~c"Sandy" is a charlist, and nil is an atom.
+:ldclient_context.set(:name, ~c"Sandy", :ldclient_context.new("user-key-123abc"))
+:ldclient_context.set(:name, nil, :ldclient_context.new("user-key-123abc"))
+
+# Use a string. If there is no name, do not set it.
+:ldclient_context.set(:name, "Sandy", :ldclient_context.new("user-key-123abc"))
+```
+
 #### Replacing a user with a context
 
 Create a context with `ldclient_context:new/1` (a `user` context) or `ldclient_context:new/2` (a context of another kind). Then add attributes with `ldclient_context:set/3` and private attributes with `ldclient_context:set_private_attributes/2`.

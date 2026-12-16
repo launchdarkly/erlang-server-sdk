@@ -24,7 +24,8 @@
     invalid_logger_setting_logs_a_warning_at_start/1,
     invalid_context_for_an_event_logs_a_warning/1,
     invalid_context_for_an_evaluation_logs_a_warning/1,
-    invalid_context_for_all_flags_state_logs_one_warning/1
+    invalid_context_for_all_flags_state_logs_one_warning/1,
+    name_that_is_not_a_string_logs_one_warning/1
 ]).
 
 %% logger handler callback
@@ -65,7 +66,8 @@ all() ->
         invalid_logger_setting_logs_a_warning_at_start,
         invalid_context_for_an_event_logs_a_warning,
         invalid_context_for_an_evaluation_logs_a_warning,
-        invalid_context_for_all_flags_state_logs_one_warning
+        invalid_context_for_all_flags_state_logs_one_warning,
+        name_that_is_not_a_string_logs_one_warning
     ].
 
 init_per_suite(Config) ->
@@ -341,6 +343,60 @@ invalid_context_for_all_flags_state_logs_one_warning(_) ->
     0 = map_size(Values),
     #{<<"$valid">> := false} = ldclient:all_flags_state(#{key => <<"user-key">>}, Options, offline_instance),
     [] = [Event || {warning, _, _} = Event <- collect_sdk_events()].
+
+%% For a context with a name that is not a string, each call logs one warning. The warning says why the
+%% context is not valid. It does not contain the name.
+name_that_is_not_a_string_logs_one_warning(_) ->
+    start_instance(),
+    {ok, Flag} = ldclient_testdata:flag(<<"known-flag">>),
+    ok = ldclient_testdata:update(Flag),
+    Options = #{with_reasons => true, client_side_only => false},
+    Calls = [
+        {fun(C) -> ldclient:variation(<<"known-flag">>, C, false) end,
+            fun(D) -> {ldclient_eval, ?INVALID_CONTEXT_EVALUATION_WARNING, [<<"known-flag">>, D]} end},
+        {fun(C) -> ldclient:variation_detail(<<"missing-flag">>, C, false) end,
+            fun(D) -> {ldclient_eval, ?INVALID_CONTEXT_EVALUATION_WARNING, [<<"missing-flag">>, D]} end},
+        {fun(C) -> ldclient:all_flags_state(C) end,
+            fun(D) -> {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_VALUES_WARNING, [D]} end},
+        {fun(C) -> ldclient:all_flags_state(C, Options, default) end,
+            fun(D) -> {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_STATE_WARNING, [D]} end},
+        {fun(C) -> ldclient:identify(C) end,
+            fun(D) -> {ldclient, ?INVALID_CONTEXT_WARNING, [identify, D]} end},
+        {fun(C) -> ldclient:track(<<"event-key">>, C, #{}) end,
+            fun(D) -> {ldclient, ?INVALID_CONTEXT_WARNING, [track, D]} end},
+        {fun(C) -> ldclient:track_metric(<<"event-key">>, C, #{}, 1) end,
+            fun(D) -> {ldclient, ?INVALID_CONTEXT_WARNING, [track_metric, D]} end}
+    ],
+    Cases = lists:flatmap(fun(Name) ->
+        [
+            {ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+                <<"the name of the \"user\" context is not a string">>},
+            {ldclient_context:set(<<"org">>, name, Name, ldclient_context:new_multi_from([
+                ldclient_context:new(<<"user-key">>),
+                ldclient_context:new(<<"org-key">>, <<"org">>)
+            ])),
+                <<"in the multi-context, the name of the \"org\" context is not a string">>}
+        ]
+    end, ['Sandy-Name-Value', "Sandy-Name-Value", #{<<"first">> => <<"Sandy-Name-Value">>}, 98765]),
+    _ = collect_sdk_events(),
+    lists:foreach(fun({Context, Description}) ->
+        lists:foreach(fun({Call, _}) -> _ = Call(Context) end, Calls),
+        Expected = [{warning, Module, {Format, Args}} || {_, Warning} <- Calls,
+            {Module, Format, Args} <- [Warning(Description)]],
+        {Expected, Context} = {collect_sdk_events(), Context},
+        lists:foreach(fun({warning, _, {Format, Args}}) ->
+            Text = lists:flatten(io_lib:format(Format, Args)),
+            {nomatch, Text} = {string:find(Text, "Sandy-Name-Value"), Text},
+            {nomatch, Text} = {string:find(Text, "98765"), Text}
+        end, Expected)
+    end, Cases),
+    %% A binary name and a null name are valid, so the calls log no warning.
+    lists:foreach(fun(Name) ->
+        Context = ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+        true = ldclient:variation(<<"known-flag">>, Context, false),
+        ok = ldclient:identify(Context)
+    end, [<<"Sandy">>, null]),
+    [] = collect_sdk_events().
 
 %%====================================================================
 %% Helpers

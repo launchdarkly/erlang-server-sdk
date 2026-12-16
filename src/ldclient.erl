@@ -347,8 +347,8 @@ track_metric(Key, Context, Data, Metric, Tag) ->
 %% @doc Call a function when the context is valid for an event. Otherwise log a warning that says why the
 %% context is not valid, and return ok.
 %%
-%% The context must have a valid kind and a key that is not empty. Each context of a multi context must too.
-%% See {@link ldclient_context:is_valid/1}.
+%% The context must have a valid kind and a key that is not empty. If it has a name, the name must be a binary.
+%% Each context of a multi context must too. See {@link ldclient_context:is_valid/1}.
 %% @private
 %% @end
 -spec when_is_valid_context(Function :: atom(), Context :: ldclient_context:context(), Fun :: function()) -> ok.

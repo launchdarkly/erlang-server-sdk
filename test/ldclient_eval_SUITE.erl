@@ -15,6 +15,8 @@
     unknown_flag/1,
     unknown_flag_another/1,
     context_with_empty_key_is_invalid/1,
+    name_that_is_not_a_string_is_invalid/1,
+    string_and_null_names_are_evaluated/1,
     off_flag/1,
     off_flag_another/1,
     off_flag_null_off_variation/1,
@@ -91,6 +93,8 @@ all() ->
         unknown_flag,
         unknown_flag_another,
         context_with_empty_key_is_invalid,
+        name_that_is_not_a_string_is_invalid,
+        string_and_null_names_are_evaluated,
         off_flag,
         off_flag_another,
         off_flag_null_off_variation,
@@ -217,7 +221,9 @@ invalid_contexts() ->
     maps_without_kind_and_contexts_from_them() ++ [
         #{kind => <<"user">>, key => <<>>},
         #{kind => <<"bad$kind">>, key => <<"no-kind">>},
-        #{kind => <<"multi">>, <<"user">> => #{key => <<"no-kind">>}, <<"org">> => #{key => <<>>}}
+        #{kind => <<"multi">>, <<"user">> => #{key => <<"no-kind">>}, <<"org">> => #{key => <<>>}},
+        #{kind => <<"user">>, key => <<"no-kind">>, name => 123},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<"no-kind">>}, <<"org">> => #{key => <<"org-key">>, name => "Org"}}
     ].
 
 %% The flag values in an all flags state. The keys that start with $ hold metadata.
@@ -298,6 +304,44 @@ context_with_empty_key_is_invalid(_) ->
                 ldclient_eval:flag_key_for_context(default, FlagKey, Context, "foo")
         end, [<<"keep-it-off">>, <<"flag-that-does-not-exist">>]),
         {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Context, "foo")
+    end, Contexts).
+
+%% A context with a name that is not a string is not valid, and neither is a
+%% multi-context with such a name in one of its contexts. The evaluation
+%% returns the default value with the user_not_specified reason and creates
+%% no events.
+name_that_is_not_a_string_is_invalid(_) ->
+    Contexts = lists:flatmap(fun(Name) ->
+        [
+            #{kind => <<"user">>, key => <<"user-key">>, name => Name},
+            ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:new_from_map(#{<<"kind">> => <<"user">>, <<"key">> => <<"user-key">>, <<"name">> => Name}),
+            #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>}, <<"org">> => #{key => <<"org-key">>, name => Name}}
+        ]
+    end, [123, true, 'Sandy', nil, "Sandy", #{<<"first">> => <<"Sandy">>}]),
+    lists:foreach(fun(Context) ->
+        lists:foreach(fun(FlagKey) ->
+            {{{null, "foo", {error, user_not_specified}}, []}, Context} =
+                {ldclient_eval:flag_key_for_context(default, FlagKey, Context, "foo"), Context}
+        end, [<<"keep-it-off">>, <<"flag-that-does-not-exist">>, <<"keep-it-deleted">>]),
+        {"foo", Context} = {ldclient:variation(<<"keep-it-off">>, Context, "foo"), Context},
+        {{null, "foo", {error, user_not_specified}}, Context} =
+            {ldclient:variation_detail(<<"keep-it-off">>, Context, "foo"), Context}
+    end, Contexts).
+
+%% A binary name, a null name and no name are valid. The evaluation creates
+%% an event with the context.
+string_and_null_names_are_evaluated(_) ->
+    Contexts = [
+        ldclient_context:new(<<"user-key">>),
+        #{kind => <<"user">>, key => <<"user-key">>, name => <<"Sandy">>},
+        #{kind => <<"user">>, key => <<"user-key">>, name => null},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>, name => <<"Sandy">>},
+            <<"org">> => #{key => <<"org-key">>, name => null}}
+    ],
+    lists:foreach(fun(Context) ->
+        {{{1, false, off}, [#{type := feature_request, context := Context}]}, Context} =
+            {ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, Context, "foo"), Context}
     end, Contexts).
 
 off_flag(_) ->

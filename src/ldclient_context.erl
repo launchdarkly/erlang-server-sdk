@@ -473,7 +473,10 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
 %%     '-', '.', and '_'. A map without a kind is not valid.
 %%
-%% 3.) All parts of a multi context meet #1 and #2.
+%% 3.) A valid name, if the context has one. The name must be a binary. A name of `null' is the same as no name.
+%%     Other values, such as atoms, numbers, lists and maps, are not valid. A charlist is a list.
+%%
+%% 4.) All parts of a multi context meet #1, #2 and #3.
 %%
 %% Other aspects of the context may be invalid, and evaluation will proceed, but those invalid
 %% parts will not impact the evaluation. For example an attribute with an atom() key will not successfully targeted
@@ -498,7 +501,7 @@ is_valid(Context) ->
 validate(#{kind := <<"multi">>} = Context) ->
     validate_parts(filter_kinds(maps:keys(Context)), Context);
 validate(#{kind := Kind} = Context) ->
-    validate_kind_and_key(Kind, Context);
+    validate_fields(Kind, Context);
 validate(Context) when is_map(Context) ->
     {error, <<"the context has no kind">>};
 validate(_Context) ->
@@ -694,15 +697,21 @@ validate_parts([Kind | Kinds], Context) ->
 
 -spec validate_part(Kind :: term(), ContextPart :: term()) -> ok | {error, binary()}.
 validate_part(Kind, ContextPart) when is_map(ContextPart) ->
-    validate_kind_and_key(Kind, ContextPart);
+    validate_fields(Kind, ContextPart);
 validate_part(_Kind, _ContextPart) ->
     {error, <<"the context is not a map">>}.
 
--spec validate_kind_and_key(Kind :: term(), Context :: map()) -> ok | {error, binary()}.
-validate_kind_and_key(Kind, Context) ->
+%% Verify the kind, the key and the name of a context, in that order.
+-spec validate_fields(Kind :: term(), Context :: map()) -> ok | {error, binary()}.
+validate_fields(Kind, Context) ->
     case validate_kind(Kind) of
-        ok -> validate_key(Context);
-        Error -> Error
+        ok ->
+            case validate_key(Context) of
+                ok -> validate_name(Kind, Context);
+                KeyError -> KeyError
+            end;
+        KindError ->
+            KindError
     end.
 
 -spec validate_kind(Kind :: term()) -> ok | {error, binary()}.
@@ -721,6 +730,14 @@ validate_key(#{key := <<>>}) -> {error, <<"the context key is empty">>};
 validate_key(#{key := Key}) when is_binary(Key) -> ok;
 validate_key(#{key := _Key}) -> {error, <<"the context key is not a binary">>};
 validate_key(_Context) -> {error, <<"the context has no key">>}.
+
+%% The name is optional. A null name is the same as no name. JSON null decodes to null.
+%% The kind is valid at this point, so the description can contain it. It does not contain the name.
+-spec validate_name(Kind :: kind_value(), Context :: map()) -> ok | {error, binary()}.
+validate_name(_Kind, #{name := Name}) when is_binary(Name) -> ok;
+validate_name(_Kind, #{name := null}) -> ok;
+validate_name(Kind, #{name := _Name}) -> {error, <<"the name of the \"", Kind/binary, "\" context is not a string">>};
+validate_name(_Kind, _Context) -> ok.
 
 %% Encode a key for use in a canonical key.
 -spec encode_key(Key :: binary()) -> binary().
