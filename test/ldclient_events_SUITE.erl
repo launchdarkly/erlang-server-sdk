@@ -30,7 +30,9 @@
     map_without_kind_creates_no_events/1,
     empty_key_creates_no_events/1,
     name_that_is_not_a_string_creates_no_events/1,
-    string_and_null_names_reach_events/1
+    string_and_null_names_reach_events/1,
+    nil_and_undefined_names_are_left_out_of_identify_events/1,
+    nil_and_undefined_names_are_left_out_of_feature_events/1
 ]).
 
 %%====================================================================
@@ -57,7 +59,9 @@ all() ->
         map_without_kind_creates_no_events,
         empty_key_creates_no_events,
         name_that_is_not_a_string_creates_no_events,
-        string_and_null_names_reach_events
+        string_and_null_names_reach_events,
+        nil_and_undefined_names_are_left_out_of_identify_events,
+        nil_and_undefined_names_are_left_out_of_feature_events
     ].
 
 init_per_suite(Config) ->
@@ -1149,7 +1153,7 @@ name_that_is_not_a_string_creates_no_events(_) ->
                 ldclient_context:new(<<"org-key">>, <<"org">>)
             ]))
         ]
-    end, [123, true, 'Sandy', nil, "Sandy", #{<<"first">> => <<"Sandy">>}]),
+    end, [123, true, 'Sandy', "Sandy", #{<<"first">> => <<"Sandy">>}]),
     register_event_forwarding_process(),
     lists:foreach(fun(Context) ->
         false = ldclient:variation(<<"abc">>, Context, false),
@@ -1195,3 +1199,60 @@ string_and_null_names_reach_events(_) ->
     ],
     Expected = [EventContext || #{<<"kind">> := <<"identify">>, <<"context">> := EventContext} <- Events],
     4 = length(Events).
+
+%% A nil or an undefined name is the same as no name. The context is valid, and the identify event does not
+%% contain the name. It does not contain the strings "nil" or "undefined".
+nil_and_undefined_names_are_left_out_of_identify_events(_) ->
+    Contexts = [
+        ldclient_context:set(name, nil, ldclient_context:new(<<"nil-key">>)),
+        ldclient_context:set(name, undefined, ldclient_context:new(<<"undefined-key">>)),
+        ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"map-nil-key">>, name => nil}),
+        %% A private name and an anonymous context have no name to redact.
+        ldclient_context:set_private_attributes([<<"name">>],
+            ldclient_context:set(name, nil, ldclient_context:new(<<"private-nil-key">>))),
+        ldclient_context:set(anonymous, true, ldclient_context:set(name, undefined, ldclient_context:new(<<"anon-key">>))),
+        ldclient_context:set(<<"org">>, name, undefined, ldclient_context:new_multi_from([
+            ldclient_context:set(name, nil, ldclient_context:new(<<"multi-user-key">>)),
+            ldclient_context:new(<<"multi-org-key">>, <<"org">>)
+        ]))
+    ],
+    register_event_forwarding_process(),
+    lists:foreach(fun(Context) -> ok = ldclient:identify(Context) end, Contexts),
+    ok = ldclient_event_server:flush(default),
+    {Events, _} = receive_events(),
+    Expected = [
+        #{<<"kind">> => <<"user">>, <<"key">> => <<"nil-key">>},
+        #{<<"kind">> => <<"user">>, <<"key">> => <<"undefined-key">>},
+        #{<<"kind">> => <<"user">>, <<"key">> => <<"map-nil-key">>},
+        #{<<"kind">> => <<"user">>, <<"key">> => <<"private-nil-key">>},
+        #{<<"kind">> => <<"user">>, <<"key">> => <<"anon-key">>, <<"anonymous">> => true},
+        #{
+            <<"kind">> => <<"multi">>,
+            <<"user">> => #{<<"key">> => <<"multi-user-key">>},
+            <<"org">> => #{<<"key">> => <<"multi-org-key">>}
+        }
+    ],
+    Expected = [EventContext || #{<<"kind">> := <<"identify">>, <<"context">> := EventContext} <- Events],
+    6 = length(Events).
+
+%% The feature event and the index event for a tracked flag do not contain a nil or an undefined name. A null
+%% name stays null, and a binary name is sent as it is.
+nil_and_undefined_names_are_left_out_of_feature_events(_) ->
+    Flag = ldclient_flag:new(get_simple_flag_track()),
+    Cases = [
+        {ldclient_context:set(name, nil, ldclient_context:new(<<"feature-nil-key">>)),
+            #{<<"kind">> => <<"user">>, <<"key">> => <<"feature-nil-key">>}},
+        {ldclient_context:set(name, undefined, ldclient_context:new(<<"feature-undefined-key">>)),
+            #{<<"kind">> => <<"user">>, <<"key">> => <<"feature-undefined-key">>}},
+        {ldclient_context:set(name, null, ldclient_context:new(<<"feature-null-key">>)),
+            #{<<"kind">> => <<"user">>, <<"key">> => <<"feature-null-key">>, <<"name">> => null}},
+        {ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"feature-sandy-key">>)),
+            #{<<"kind">> => <<"user">>, <<"key">> => <<"feature-sandy-key">>, <<"name">> => <<"Sandy">>}}
+    ],
+    Events = [ldclient_event:new_flag_eval(0, true, false, Context, fallthrough, Flag) || {Context, _} <- Cases],
+    {ActualEvents, _} = send_await_events(Events, #{flush => true}),
+    Expected = [ExpectedContext || {_, ExpectedContext} <- Cases],
+    Expected = [C || #{<<"kind">> := <<"index">>, <<"context">> := C} <- ActualEvents],
+    Expected = [C || #{<<"kind">> := <<"feature">>, <<"context">> := C} <- ActualEvents],
+    %% Four index events, four feature events and one summary event.
+    9 = length(ActualEvents).

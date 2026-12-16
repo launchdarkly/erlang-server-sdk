@@ -390,12 +390,18 @@ name_that_is_not_a_string_logs_one_warning(_) ->
             {nomatch, Text} = {string:find(Text, "98765"), Text}
         end, Expected)
     end, Cases),
-    %% A binary name and a null name are valid, so the calls log no warning.
+    %% A binary name is valid. A null, nil or undefined name is the same as no name. The calls log no warning.
     lists:foreach(fun(Name) ->
         Context = ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
-        true = ldclient:variation(<<"known-flag">>, Context, false),
-        ok = ldclient:identify(Context)
-    end, [<<"Sandy">>, null]),
+        Multi = ldclient_context:set(<<"org">>, name, Name, ldclient_context:new_multi_from([
+            ldclient_context:new(<<"user-key">>),
+            ldclient_context:new(<<"org-key">>, <<"org">>)
+        ])),
+        lists:foreach(fun(C) ->
+            true = ldclient:variation(<<"known-flag">>, C, false),
+            ok = ldclient:identify(C)
+        end, [Context, Multi])
+    end, [<<"Sandy">>, null, nil, undefined]),
     [] = collect_sdk_events().
 
 %%====================================================================

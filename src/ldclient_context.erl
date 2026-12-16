@@ -416,6 +416,8 @@ set_private_attributes(ContextKind, AttributeValues, Context) ->
 %% the specified attribute, then that value will be provided.
 %%
 %% If the attribute value does not exist, then the null atom will be returned.
+%%
+%% A name of `nil' or `undefined' is the same as no name, so the result for the name is the null atom.
 %% @end
 -spec get(
     ContextKind :: kind_value(),
@@ -473,8 +475,9 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
 %%     '-', '.', and '_'. A map without a kind is not valid.
 %%
-%% 3.) A valid name, if the context has one. The name must be a binary. A name of `null' is the same as no name.
-%%     Other values, such as atoms, numbers, lists and maps, are not valid. A charlist is a list.
+%% 3.) A valid name, if the context has one. The name must be a binary. A name of `null', `nil' or `undefined'
+%%     is the same as no name. JSON null decodes to `null', and the Elixir nil is the atom `nil'. Other values,
+%%     such as other atoms, numbers, lists and maps, are not valid. A charlist is a list.
 %%
 %% 4.) All parts of a multi context meet #1, #2 and #3.
 %%
@@ -579,7 +582,11 @@ get_from_common(#{components := [<<"key">>]} = _AttributeReference, Context) ->
 get_from_common(#{components := [<<"anonymous">>]} = _AttributeReference, Context) ->
     maps:get(anonymous, Context, false);
 get_from_common(#{components := [<<"name">>]} = _AttributeReference, Context) ->
-    maps:get(name, Context, null);
+    case maps:get(name, Context, null) of
+        %% A nil or an undefined name is the same as no name.
+        Name when Name =:= nil; Name =:= undefined -> null;
+        Name -> Name
+    end;
 get_from_common(#{components := Components} = _AttributeReference, #{attributes := Attributes} = _Context) ->
     get_by_components(Components, Attributes);
 get_from_common(_AttributeReference, _Context) -> null.
@@ -731,11 +738,12 @@ validate_key(#{key := Key}) when is_binary(Key) -> ok;
 validate_key(#{key := _Key}) -> {error, <<"the context key is not a binary">>};
 validate_key(_Context) -> {error, <<"the context has no key">>}.
 
-%% The name is optional. A null name is the same as no name. JSON null decodes to null.
+%% The name is optional. A null, nil or undefined name is the same as no name. JSON null decodes to null.
+%% The Elixir nil is the atom nil.
 %% The kind is valid at this point, so the description can contain it. It does not contain the name.
 -spec validate_name(Kind :: kind_value(), Context :: map()) -> ok | {error, binary()}.
 validate_name(_Kind, #{name := Name}) when is_binary(Name) -> ok;
-validate_name(_Kind, #{name := null}) -> ok;
+validate_name(_Kind, #{name := Name}) when Name =:= null; Name =:= nil; Name =:= undefined -> ok;
 validate_name(Kind, #{name := _Name}) -> {error, <<"the name of the \"", Kind/binary, "\" context is not a string">>};
 validate_name(_Kind, _Context) -> ok.
 

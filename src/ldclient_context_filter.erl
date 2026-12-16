@@ -60,7 +60,7 @@ internal_format_context_for_event(PrivateAttributes, Context, _RedactAnonymous) 
                                                ldclient_attribute_reference:new(Value)
                                            end, maps:get(private_attributes, Context, [])),
     ContextWithoutAttributes = maps:remove(attributes, Context),
-    ContextWithoutPrivateAttributes = maps:remove(private_attributes, ContextWithoutAttributes),
+    ContextWithoutPrivateAttributes = remove_unset_name(maps:remove(private_attributes, ContextWithoutAttributes)),
     case PrivateAttributes of
         all -> clone_with_redaction(all,
             merge_attributes(ContextWithoutPrivateAttributes, Attributes));
@@ -71,6 +71,12 @@ internal_format_context_for_event(PrivateAttributes, Context, _RedactAnonymous) 
 %%===================================================================
 %% Internal functions
 %%===================================================================
+
+%% A nil or an undefined name is the same as no name, so the event does not contain it.
+%% This function runs before redaction, so the redacted attributes do not contain the name either.
+-spec remove_unset_name(Context :: map()) -> map().
+remove_unset_name(#{name := Name} = Context) when Name =:= nil; Name =:= undefined -> maps:remove(name, Context);
+remove_unset_name(Context) -> Context.
 
 -spec merge_attributes(Context :: map(), Attributes :: map() | null) -> map().
 merge_attributes(Context, null = _Attributes) ->

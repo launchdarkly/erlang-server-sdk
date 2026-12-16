@@ -403,7 +403,9 @@ A multi-context is invalid if one of its contexts has an empty key. In 3.x, the 
 
 `ldclient_context:is_valid/1` replaces `ldclient_context:is_valid/2`. The second argument of `is_valid/2` chose whether an empty key was valid. In 4.0, an empty key always makes a context invalid.
 
-In 4.0, a context is also invalid if its `name` is not a string, and so is a multi-context with such a name in one of its contexts. In 3.x, the SDK accepted any value and sent it in analytics events. `ldclient_context:set/3,4` and `ldclient_context:new_from_map/1` still put any value in the `name` field, and the context is then invalid. A `null` name, which is what JSON `null` decodes to, is the same as no name. The SDK handles such a context as it handles a map without a `kind`, and the warning says `the name of the "user" context is not a string`.
+In 4.0, a context is also invalid if its `name` is not a string, and so is a multi-context with such a name in one of its contexts. In 3.x, the SDK accepted any value and sent it in analytics events. `ldclient_context:set/3,4` and `ldclient_context:new_from_map/1` still put any value in the `name` field, and the context is then invalid. The SDK handles such a context as it handles a map without a `kind`, and the warning says `the name of the "user" context is not a string`.
+
+Three atoms are the same as no name: `null`, which is what JSON `null` decodes to, the Elixir `nil`, and the Erlang `undefined`. A context with such a name is valid, and a rule on `name` evaluates it as it evaluates a context without a name. In 3.x, analytics events contained a `nil` or `undefined` name as the string `"nil"` or `"undefined"`, and a rule such as `name` is not one of `"Sandy"` matched the context. In 4.0, events leave out a `nil` or `undefined` name, and that rule does not match. Events keep a `null` name as `null`.
 
 ```erlang
 %% In 4.0, this context is invalid: "Sandy" is a list.
@@ -411,15 +413,20 @@ ldclient_context:set(name, "Sandy", ldclient_context:new(<<"user-key-123abc">>))
 
 %% Use a binary.
 ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"user-key-123abc">>)).
+
+%% An undefined name is the same as no name. This context is valid.
+ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"user-key-123abc">>, name => undefined}).
 ```
 
 ```elixir
-# In 4.0, these contexts are invalid: ~c"Sandy" is a charlist, and nil is an atom.
+# In 4.0, this context is invalid: ~c"Sandy" is a charlist.
 :ldclient_context.set(:name, ~c"Sandy", :ldclient_context.new("user-key-123abc"))
-:ldclient_context.set(:name, nil, :ldclient_context.new("user-key-123abc"))
 
-# Use a string. If there is no name, do not set it.
+# Use a string.
 :ldclient_context.set(:name, "Sandy", :ldclient_context.new("user-key-123abc"))
+
+# A nil name is the same as no name. This context is valid.
+:ldclient_context.new_from_map(%{kind: "user", key: "user-key-123abc", name: nil})
 ```
 
 #### Replacing a user with a context

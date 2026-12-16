@@ -17,6 +17,7 @@
     context_with_empty_key_is_invalid/1,
     name_that_is_not_a_string_is_invalid/1,
     string_and_null_names_are_evaluated/1,
+    rule_on_name_treats_nil_and_undefined_as_no_name/1,
     off_flag/1,
     off_flag_another/1,
     off_flag_null_off_variation/1,
@@ -95,6 +96,7 @@ all() ->
         context_with_empty_key_is_invalid,
         name_that_is_not_a_string_is_invalid,
         string_and_null_names_are_evaluated,
+        rule_on_name_treats_nil_and_undefined_as_no_name,
         off_flag,
         off_flag_another,
         off_flag_null_off_variation,
@@ -318,7 +320,7 @@ name_that_is_not_a_string_is_invalid(_) ->
             ldclient_context:new_from_map(#{<<"kind">> => <<"user">>, <<"key">> => <<"user-key">>, <<"name">> => Name}),
             #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>}, <<"org">> => #{key => <<"org-key">>, name => Name}}
         ]
-    end, [123, true, 'Sandy', nil, "Sandy", #{<<"first">> => <<"Sandy">>}]),
+    end, [123, true, 'Sandy', "Sandy", #{<<"first">> => <<"Sandy">>}]),
     lists:foreach(fun(Context) ->
         lists:foreach(fun(FlagKey) ->
             {{{null, "foo", {error, user_not_specified}}, []}, Context} =
@@ -329,20 +331,92 @@ name_that_is_not_a_string_is_invalid(_) ->
             {ldclient:variation_detail(<<"keep-it-off">>, Context, "foo"), Context}
     end, Contexts).
 
-%% A binary name, a null name and no name are valid. The evaluation creates
-%% an event with the context.
+%% A binary name, a null, nil or undefined name, and no name are valid. The
+%% evaluation creates an event with the context.
 string_and_null_names_are_evaluated(_) ->
     Contexts = [
         ldclient_context:new(<<"user-key">>),
         #{kind => <<"user">>, key => <<"user-key">>, name => <<"Sandy">>},
         #{kind => <<"user">>, key => <<"user-key">>, name => null},
+        #{kind => <<"user">>, key => <<"user-key">>, name => nil},
+        ldclient_context:set(name, undefined, ldclient_context:new(<<"user-key">>)),
         #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>, name => <<"Sandy">>},
-            <<"org">> => #{key => <<"org-key">>, name => null}}
+            <<"org">> => #{key => <<"org-key">>, name => null}},
+        #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>, name => nil},
+            <<"org">> => #{key => <<"org-key">>, name => undefined}}
     ],
     lists:foreach(fun(Context) ->
         {{{1, false, off}, [#{type := feature_request, context := Context}]}, Context} =
             {ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, Context, "foo"), Context}
     end, Contexts).
+
+%% A rule on the name evaluates a nil or an undefined name as it evaluates a
+%% context without a name. The first rule matches the strings "nil" and
+%% "undefined". The second rule matches a name that is not "Sandy". A clause
+%% does not match a context without a name, even when the clause is negated.
+rule_on_name_treats_nil_and_undefined_as_no_name(_) ->
+    ok = ldclient_update_stream_server:process_event(#{event => <<"put">>, data => <<"
+    {
+        \"path\": \"/\",
+        \"data\": {
+            \"flags\": {
+                \"name-rules\": {
+                    \"key\": \"name-rules\",
+                    \"variations\": [\"string-nil-or-undefined\", \"not-sandy\", \"fallthrough\", \"off\"],
+                    \"fallthrough\": {\"variation\": 2},
+                    \"offVariation\": 3,
+                    \"on\": true,
+                    \"salt\": \"d0888ec8341e45fdgf5bc10b47b033bb\",
+                    \"rules\": [
+                        {
+                            \"clauses\": [{\"attribute\": \"name\", \"negate\": false, \"op\": \"in\",
+                                \"values\": [\"nil\", \"undefined\"], \"contextKind\": \"user\"}],
+                            \"id\": \"rule-string-nil\",
+                            \"trackEvents\": false,
+                            \"variation\": 0
+                        },
+                        {
+                            \"clauses\": [{\"attribute\": \"name\", \"negate\": true, \"op\": \"in\",
+                                \"values\": [\"Sandy\"], \"contextKind\": \"user\"}],
+                            \"id\": \"rule-not-sandy\",
+                            \"trackEvents\": false,
+                            \"variation\": 1
+                        }
+                    ]
+                }
+            },
+            \"segments\": {}
+        }
+    }
+    ">>}, ldclient_storage_ets, malformed_flags),
+    Evaluate = fun(Context) ->
+        {Result, _Events} = ldclient_eval:flag_key_for_context(malformed_flags, <<"name-rules">>, Context, "foo"),
+        Result
+    end,
+    Fallthrough = {2, <<"fallthrough">>, fallthrough},
+    Fallthrough = Evaluate(ldclient_context:new(<<"user-key">>)),
+    lists:foreach(fun(Name) ->
+        Contexts = [
+            #{kind => <<"user">>, key => <<"user-key">>, name => Name},
+            ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:new_from_map(#{<<"kind">> => <<"user">>, <<"key">> => <<"user-key">>, <<"name">> => Name}),
+            ldclient_context:set(<<"user">>, name, Name, ldclient_context:new_multi_from([
+                ldclient_context:new(<<"user-key">>),
+                ldclient_context:new(<<"org-key">>, <<"org">>)
+            ]))
+        ],
+        lists:foreach(fun(Context) ->
+            {Fallthrough, Context} = {Evaluate(Context), Context}
+        end, Contexts)
+    end, [nil, undefined, null]),
+    %% The rules match string names.
+    {0, <<"string-nil-or-undefined">>, {rule_match, 0, <<"rule-string-nil">>}} =
+        Evaluate(ldclient_context:set(name, <<"nil">>, ldclient_context:new(<<"user-key">>))),
+    {0, <<"string-nil-or-undefined">>, {rule_match, 0, <<"rule-string-nil">>}} =
+        Evaluate(ldclient_context:set(name, <<"undefined">>, ldclient_context:new(<<"user-key">>))),
+    {1, <<"not-sandy">>, {rule_match, 1, <<"rule-not-sandy">>}} =
+        Evaluate(ldclient_context:set(name, <<"Other">>, ldclient_context:new(<<"user-key">>))),
+    Fallthrough = Evaluate(ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"user-key">>))).
 
 off_flag(_) ->
     {{1, false, off}, Events} = ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, #{key => <<"context123">>, kind => <<"user">>}, "foo"),
