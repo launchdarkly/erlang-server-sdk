@@ -127,10 +127,20 @@ start_instance(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
 %%
 %% Specify both custom client name and options when starting the client.
 %%
-%% Returns `{error, already_started, Pid}' when an instance with this tag is
-%% running, and `{error, already_started, restarting}' while the instance
-%% restarts. Returns `{error, start_failed, Reason}' when the instance cannot
-%% start. In that case no part of the instance stays running.
+%% Each tag can have one instance. When the tag already has an instance, the
+%% call returns at once and does not change the options of that instance. It
+%% returns `{error, already_started, Pid}' when the instance supervisor of
+%% the tag runs. `Pid' is that supervisor, which can still be starting or
+%% stopping. It returns `{error, already_started, restarting}' when the tag
+%% has an instance without a running supervisor: the supervisor restarts, or
+%% another call starts or stops the instance at that time. To change the
+%% options of an instance, stop it, and then start it again.
+%%
+%% Returns `{error, start_failed, Reason}' when the instance cannot start. In
+%% that case no part of the instance stays running, and the tag is free.
+%%
+%% The start runs in a new process. If the caller exits during the start,
+%% the start still completes, and the instance runs.
 %% @end
 -spec start_instance(SdkKey :: string(), Tag :: atom(), Options :: map()) ->
     ok | {error, atom(), term()}.
@@ -139,6 +149,7 @@ start_instance(SdkKey, Tag, Options) when is_list(SdkKey), is_atom(Tag), is_map(
 
 %% @doc Stop all client instances
 %%
+%% Stops the instance of each tag that has an instance when the call starts.
 %% @end
 -spec stop_all_instances() -> ok.
 stop_all_instances() ->
@@ -155,6 +166,11 @@ stop_instance() ->
 %% @doc Stop client with the custom name
 %%
 %% This is useful if a client instance was started with a custom name.
+%%
+%% Returns `{error, not_found, Tag}' when the tag has no instance
+%% supervisor. A tag whose first start has not yet added its supervisor has
+%% none. The stop runs in a new process. If the caller exits during the
+%% stop, the stop still completes, and the tag is free.
 %% @end
 -spec stop_instance(Tag :: atom()) -> ok | {error, not_found, term()}.
 stop_instance(Tag) when is_atom(Tag) ->
