@@ -26,7 +26,6 @@
 
 -type evaluate_flag_params() :: #{
     flag_key := binary(),
-    user => ldclient_user:user(),
     context => ldclient_context:context(),
     value_type := binary(),
     default_value := ldclient_flag:variation_value(),
@@ -40,7 +39,6 @@
 }.
 
 -type evaluate_all_flags_params() :: #{
-    user => ldclient_user:user(),
     context => ldclient_context:context(),
     with_reasons := boolean(),
     client_side_only := boolean(),
@@ -55,7 +53,6 @@
 
 -type custom_event_params() :: #{
     event_key := binary(),
-    user => ldclient_user:user(),
     context => ldclient_context:context(),
     data => ldclient_flag:variation_value(),
     omit_null_data := boolean(),
@@ -63,7 +60,6 @@
 }.
 
 -type identify_event_params() :: #{
-    user => ldclient_user:user(),
     context => ldclient_context:context()
 }.
 
@@ -111,53 +107,13 @@ parse_evaluate(Evaluate) ->
         default_value => maps:get(<<"defaultValue">>, Evaluate, <<>>),
         detail => maps:get(<<"detail">>, Evaluate, false)
     },
-    MaybeWithContext = maybe_add_context(Evaluate, Parsed),
-    maybe_add_user(parse_user(Evaluate), MaybeWithContext).
-
--spec maybe_add_user(User :: ldclient_user:user() | undefined, Map :: map()) -> map().
-maybe_add_user(undefined, Map) -> Map;
-maybe_add_user(User, Map) -> Map#{user => User}.
+    maybe_add_context(Evaluate, Parsed).
 
 -spec maybe_add_context(Command :: map(), Map :: map()) -> map().
 maybe_add_context(#{<<"context">> := Context} = _Command, Map) when is_map(Context) ->
     ParsedContext = ldclient_context:new_from_json(Context),
     Map#{context => ParsedContext};
 maybe_add_context(_Command, Map) -> Map.
-
--spec parse_user_with_key(Container ::
-    identify_event_params()
-    | custom_event_params()
-    | evaluate_flag_params()
-    | evaluate_all_flags_params(),
-    UserKey :: binary()) -> ldclient_user:user() | undefined.
-parse_user_with_key(Container, UserKey) ->
-    User = maps:get(UserKey, Container, undefined),
-    parse_user_map(User).
-
--spec parse_user_map(User :: map() | undefined) -> ldclient_user:user() | undefined.
-parse_user_map(undefined) -> undefined;
-parse_user_map(User) ->
-    UserWithKey = #{
-        key => maps:get(<<"key">>, User)
-    },
-    UserWithIp = parse_optional(<<"ip">>, ip, User, UserWithKey),
-    UserWithCountry = parse_optional(<<"country">>, country, User, UserWithIp),
-    UserWithEmail = parse_optional(<<"email">>, email, User, UserWithCountry),
-    UserWithFirstName = parse_optional(<<"firstName">>, first_name, User, UserWithEmail),
-    UserWithLastName = parse_optional(<<"lastName">>, last_name, User, UserWithFirstName),
-    UserWithAvatar = parse_optional(<<"avatar">>, avatar, User, UserWithLastName),
-    UserWithName = parse_optional(<<"name">>, name, User, UserWithAvatar),
-    UserWithAnonymous = parse_optional(<<"anonymous">>, anonymous, User, UserWithName),
-    UserWithCustom = parse_optional(<<"custom">>, custom, User, UserWithAnonymous),
-    parse_optional(<<"privateAttributeNames">>, private_attribute_names, User, UserWithCustom).
-
--spec parse_user(Container ::
-identify_event_params()
-| custom_event_params()
-| evaluate_flag_params()
-| evaluate_all_flags_params()) -> ldclient_user:user() | undefined.
-parse_user(Container) ->
-    parse_user_with_key(Container, <<"user">>).
 
 %% Treats null as not included.
 -spec parse_optional(InKey :: binary(), OutKey :: atom(),
@@ -181,17 +137,15 @@ add_if_defined(Key, Value, Output, _) -> Output#{Key => Value}.
 
 -spec parse_evaluate_all(EvaluateAll :: map()) -> evaluate_all_flags_params().
 parse_evaluate_all(EvaluateAll) ->
-    maybe_add_context(EvaluateAll,
-    maybe_add_user(parse_user(EvaluateAll), #{
+    maybe_add_context(EvaluateAll, #{
         with_reasons => maps:get(<<"withReasons">>, EvaluateAll, false),
         client_side_only => maps:get(<<"clientSideOnly">>, EvaluateAll, false),
         details_only_for_tracked_flags => maps:get(<<"detailsOnlyForTrackedFlags">>, EvaluateAll, false)
-    })).
+    }).
 
 -spec parse_identify_event(IdentifyEvent :: map()) -> identify_event_params().
 parse_identify_event(IdentifyEvent) ->
-    maybe_add_context(IdentifyEvent,
-    maybe_add_user(parse_user(IdentifyEvent), #{})).
+    maybe_add_context(IdentifyEvent, #{}).
 
 -spec parse_custom_event(CustomEvent :: map()) -> custom_event_params().
 parse_custom_event(CustomEvent) ->
@@ -199,8 +153,7 @@ parse_custom_event(CustomEvent) ->
         event_key => maps:get(<<"eventKey">>, CustomEvent, <<>>),
         omit_null_value => maps:get(<<"omitNullData">>, CustomEvent, false)
     },
-    CustomEventWithUser = maybe_add_user(parse_user(CustomEvent), CustomEventWithKey),
-    CustomEventWithContext = maybe_add_context(CustomEvent, CustomEventWithUser),
+    CustomEventWithContext = maybe_add_context(CustomEvent, CustomEventWithKey),
     CustomEventWithData = parse_optional(<<"data">>, data, CustomEvent, CustomEventWithContext, true),
     CustomEventWithOmitNullData = parse_optional(<<"omitNullData">>, omit_null_data,
         CustomEvent, CustomEventWithData),
