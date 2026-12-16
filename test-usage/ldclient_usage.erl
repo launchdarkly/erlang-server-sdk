@@ -12,6 +12,7 @@
 
 -export([
     use_variation_with_hand_built_contexts/0,
+    use_variation_with_hand_built_multi_context/0,
     use_set_with_context_field_names/0,
     init_with_all_options/0,
     use_variation_with_all_types_context/0,
@@ -78,6 +79,14 @@ use_variation_with_hand_built_contexts() ->
     },
     _ = ldclient:variation(<<"flag-key">>, UserContext, false),
     ldclient:variation(<<"flag-key">>, ldclient_context:new_multi_from([UserContext, OrgContext]), false).
+
+%% A context in a hand-built multi-context does not need a name.
+use_variation_with_hand_built_multi_context() ->
+    ldclient:variation(<<"flag-key">>, #{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>, attributes => #{<<"email">> => <<"sandy@example.com">>}},
+        <<"org">> => #{key => <<"org-key">>, anonymous => false}
+    }, false).
 
 %% set/3 and set/4 accept the atom names of context fields, and set those fields.
 use_set_with_context_field_names() ->

@@ -100,7 +100,7 @@
 
 -type context_part() :: #{
     key := key(),
-    name := binary(),
+    name => binary(),
     private_attributes => [binary()],
     anonymous => boolean(),
     attributes => attributes()}.
