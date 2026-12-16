@@ -113,10 +113,10 @@
 %% Admission is decided from a shared counter published by the event server,
 %% the number of casts still queued in its mailbox. Every kind of event is shed
 %% once the queued casts reach the inbox bound (`events_capacity'), i.e. the
-%% event server is already a full buffer behind; this bounds its mailbox, as
-%% the input queue of the other SDKs does. Below that bound every event reaches
-%% the event server, so every evaluation is counted in the summary even while
-%% full-fidelity events are dropped at `events_capacity'.
+%% event server is already a full buffer behind; this bounds its mailbox.
+%% Below that bound every event reaches the event server, so every evaluation
+%% is counted in the summary even while full-fidelity events are dropped at
+%% `events_capacity'.
 %%
 %% A shed event is counted in the shared counters and reported by the event
 %% server with the next flush, as `[ldclient, events, shed]', so that nothing
@@ -530,8 +530,8 @@ get_local_reg_name(Tag) ->
 
 %% @doc Decide whether an incoming event may be cast to the event server, using
 %% the counter of casts still queued in its mailbox. Every kind of event is
-%% shed once the queued casts reach the inbox bound (`events_capacity', a
-%% bounded input queue as in the reference SDKs).
+%% shed once the queued casts reach the inbox bound (`events_capacity'), so the
+%% mailbox acts as a bounded input queue.
 %%
 %% The persistent_term entry outlives an abnormal exit of the server with its
 %% gate closed (see `terminate/2'), and the next incarnation reuses it (see
@@ -658,11 +658,10 @@ erase_counters(#{tag := Tag}) ->
 %% A flush with nothing to send is a no-op. Otherwise, if a reporter worker is
 %% idle a flush window is opened over everything buffered now; if every worker
 %% is still busy with a previous request the flush is deferred and runs as soon
-%% as a worker is free (one deferred flush at a time, like the single waiting
-%% payload in the Go and Java SDKs). Meanwhile the events stay in the buffer and
-%% the summary keeps accumulating; nothing is lost here, and the buffer's
-%% capacity bound applies as always. Exited workers are replaced before the pool
-%% is judged busy.
+%% as a worker is free (one deferred flush at a time). Meanwhile the events
+%% stay in the buffer and the summary keeps accumulating; nothing is lost here,
+%% and the buffer's capacity bound applies as always. Exited workers are
+%% replaced before the pool is judged busy.
 %%
 %% The periodic timer is re-armed when it fired (`timer') and when an explicit
 %% flush actually starts a window; a deferred or skipped explicit flush leaves

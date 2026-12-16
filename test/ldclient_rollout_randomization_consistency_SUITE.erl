@@ -57,11 +57,10 @@ make_and_bucket(Seed, Key, Salty) ->
 %% Tests
 %%====================================================================
 
-%% Note: These tests are meant to be exact duplicates of tests
-%% in other SDKs. Do not change any of the values unless they
-%% are also changed in other SDKs. These are not traditional behavioral
-%% tests so much as consistency tests to guarantee that the implementation
-%% is identical across SDKs.
+%% Note: The expected values in these tests are test vectors that every
+%% LaunchDarkly SDK must match. Do not change a value unless the change
+%% applies to every SDK. These are consistency tests more than behavioral
+%% tests: they make sure that bucketing gives the same results in every SDK.
 
 bucket_context_by_key(_) ->
     Seed = null,
