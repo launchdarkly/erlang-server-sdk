@@ -21,6 +21,8 @@
     add_identify_events/1,
     add_custom_events/1,
     add_custom_events_redacts_anonymous_context/1,
+    reserved_attribute_names_send_no_events/1,
+    reserved_names_in_nested_attributes_reach_events/1,
     auto_flush/1,
     exceed_capacity/1,
     fail_and_retry/1,
@@ -46,6 +48,8 @@ all() ->
         add_identify_events,
         add_custom_events,
         add_custom_events_redacts_anonymous_context,
+        reserved_attribute_names_send_no_events,
+        reserved_names_in_nested_attributes_reach_events,
         auto_flush,
         exceed_capacity,
         fail_and_retry,
@@ -890,6 +894,59 @@ add_custom_events_redacts_anonymous_context(_) ->
     3 = map_size(MultiUserContext),
     %% Multi-kind non-anonymous org kind is untouched (no _meta, attribute intact).
     2 = map_size(MultiOrgContext).
+
+reserved_attribute_names_send_no_events(_) ->
+    %% In the attributes map, these names would replace the context fields in
+    %% the event output. Contexts that use them are not valid, so identify,
+    %% track and track_metric send nothing for them.
+    Names = [<<"key">>, <<"kind">>, <<"anonymous">>, <<"name">>, <<"private_attributes">>, <<"_meta">>,
+        key, kind, anonymous, name, private_attributes, '_meta'],
+    register_event_forwarding_process(),
+    lists:foreach(fun(Name) ->
+        Attributes = #{Name => <<"attribute-value">>},
+        Single = #{kind => <<"user">>, key => <<"user-key">>, attributes => Attributes},
+        Multi = #{
+            kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>},
+            <<"org">> => #{key => <<"org-key">>, attributes => Attributes}
+        },
+        lists:foreach(fun(Context) ->
+            ok = ldclient:identify(Context),
+            ok = ldclient:track(<<"event-key">>, Context, #{}),
+            ok = ldclient:track_metric(<<"event-key">>, Context, #{}, 1)
+        end, [Single, Multi])
+    end, Names),
+    %% The valid identify shows that the payload holds only the events that were sent.
+    ok = ldclient:identify(ldclient_context:new(<<"valid-key">>)),
+    ok = ldclient_event_server:flush(default),
+    {[
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{<<"key">> := <<"valid-key">>, <<"kind">> := <<"user">>}
+        }
+    ], _} = receive_events().
+
+reserved_names_in_nested_attributes_reach_events(_) ->
+    Address = #{<<"key">> => <<"address-key">>, <<"kind">> => <<"home">>, <<"name">> => <<"Home">>},
+    Context = #{
+        kind => <<"user">>,
+        key => <<"user-key-nested">>,
+        attributes => #{<<"address">> => Address}
+    },
+    register_event_forwarding_process(),
+    ok = ldclient:identify(Context),
+    ok = ldclient_event_server:flush(default),
+    {[
+        #{
+            <<"kind">> := <<"identify">>,
+            <<"context">> := #{
+                <<"key">> := <<"user-key-nested">>,
+                <<"kind">> := <<"user">>,
+                <<"address">> := Address
+            } = EventContext
+        }
+    ], _} = receive_events(),
+    3 = map_size(EventContext).
 
 auto_flush(_) ->
     Event1 = ldclient_event:new_identify(

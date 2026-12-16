@@ -237,7 +237,7 @@ end
 
 **Version 4.0 accepts only contexts.** Version 3.x also accepted users in the legacy user format: the maps of the `ldclient_user` module, and any other map that has no `kind`. Version 4.0 removes the `ldclient_user` module and `ldclient_context:new_from_user/1`. A map without a `kind` is not a valid context.
 
-The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x, unless its key is empty. To learn more, read [Understanding contexts with an empty key](#understanding-contexts-with-an-empty-key).
+The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x, unless its key is empty or its `attributes` map uses a reserved name. To learn more, read [Understanding contexts with an empty key](#understanding-contexts-with-an-empty-key) and [Understanding reserved attribute names](#understanding-reserved-attribute-names).
 
 #### Why this is a major version
 
@@ -284,6 +284,91 @@ In 3.x, the SDK evaluated flags for a context with an empty key, `<<>>`. It allo
 A multi-context is invalid if one of its contexts has an empty key. In 3.x, the SDK accepted such a multi-context for evaluations and for events.
 
 `ldclient_context:is_valid/1` replaces `ldclient_context:is_valid/2`. The second argument of `is_valid/2` chose whether an empty key was valid. In 4.0, an empty key always makes a context invalid.
+
+#### Understanding reserved attribute names
+
+In 4.0, a context is invalid if its `attributes` map uses the name of a context field: `key`, `kind`, `anonymous`, `name`, `private_attributes` or `_meta`, as a binary or as an atom. This applies to each context of a multi-context too. In 3.x, the SDK accepted these names, so the change can break an application that builds context maps by hand.
+
+In a context map, the context fields are at the top level, and the custom attributes are in the `attributes` map. In 3.x, a reserved name in the `attributes` map conflicts with the context field of the same name. Evaluations use the context field, but analytics events can use the value from the `attributes` map. For example, a context with `key => <<"user-key-123abc">>` and `<<"key">> => <<"other-key">>` in its `attributes` map is evaluated as `user-key-123abc`, but its events can report it as `other-key`. Also, a `<<"private_attributes">>` entry in the `attributes` map does not make any attribute private.
+
+The SDK handles such a context as it handles a map without a `kind`. The warning names the reserved attributes of each context kind, for example:
+
+```
+Flag <<"flag-key-123abc">> evaluated with an invalid context (the attributes map of the "user" context uses reserved names: name); returning default value
+```
+
+The SDK checks only the top level of the `attributes` map. A nested object can use these names. For example, `#{<<"address">> => #{<<"key">> => <<"address-key-123abc">>}}` is valid.
+
+To fix the context, put the value in the top-level field, or set it with `ldclient_context:set/3`. For the names `key`, `kind`, `anonymous`, `name` and `private_attributes`, `set/3` and `set/4` set the top-level field. This is the same for the atom and the binary form of the name. Do not use `_meta` as an attribute name: `set/3` puts it in the `attributes` map, so the context is invalid.
+
+In 3.x, the SDK accepts this context:
+
+```erlang
+Context = #{
+    kind => <<"user">>,
+    key => <<"user-key-123abc">>,
+    attributes => #{
+        <<"name">> => <<"Sandy">>,
+        <<"email">> => <<"sandy@example.com">>
+    }
+}.
+```
+
+In 4.0, put `name` at the top level:
+
+```erlang
+Context = #{
+    kind => <<"user">>,
+    key => <<"user-key-123abc">>,
+    name => <<"Sandy">>,
+    attributes => #{
+        <<"email">> => <<"sandy@example.com">>
+    }
+}.
+```
+
+Or create the context with `ldclient_context:set/3`:
+
+```erlang
+Context = ldclient_context:set(<<"email">>, <<"sandy@example.com">>,
+    ldclient_context:set(name, <<"Sandy">>,
+    ldclient_context:new(<<"user-key-123abc">>))).
+```
+
+In Elixir, the SDK accepts this context in 3.x:
+
+```elixir
+context = %{
+  kind: "user",
+  key: "user-key-123abc",
+  attributes: %{"name" => "Sandy", "email" => "sandy@example.com"}
+}
+```
+
+In 4.0, put `name` at the top level:
+
+```elixir
+context = %{
+  kind: "user",
+  key: "user-key-123abc",
+  name: "Sandy",
+  attributes: %{"email" => "sandy@example.com"}
+}
+```
+
+Or create the context with `:ldclient_context.set/3`:
+
+```elixir
+context = :ldclient_context.new("user-key-123abc")
+context = :ldclient_context.set(:name, "Sandy", context)
+context = :ldclient_context.set("email", "sandy@example.com", context)
+```
+
+An Elixir map such as `attributes: %{name: "Sandy"}` has the atom key `:name`. The atom forms are reserved too.
+
+In a multi-context, make the same change in each context. To set a field in one context of a multi-context, use `ldclient_context:set/4`.
+
+If you run Dialyzer, it reports a context map in your code whose `attributes` map has an atom key, such as `name`. It cannot report a binary key, such as `<<"name">>`.
 
 #### Replacing a user with a context
 

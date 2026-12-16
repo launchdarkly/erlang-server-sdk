@@ -11,6 +11,8 @@
 -module(ldclient_usage).
 
 -export([
+    use_variation_with_hand_built_contexts/0,
+    use_set_with_context_field_names/0,
     init_with_all_options/0,
     use_variation_with_all_types_context/0,
     use_every_client_function_with_contexts/0,
@@ -54,6 +56,40 @@ init_with_all_options() ->
             custom_headers => [{"example-header-1", "heaver-value"}]
         }
     }).
+
+%% The attributes map of a context has binary keys. The context fields, such as name, are at the top level.
+%% A nested object can use any binary keys, including the names of context fields.
+use_variation_with_hand_built_contexts() ->
+    UserContext = #{
+        kind => <<"user">>,
+        key => <<"user-key">>,
+        name => <<"Sandy">>,
+        anonymous => false,
+        private_attributes => [<<"email">>],
+        attributes => #{
+            <<"email">> => <<"sandy@example.com">>,
+            <<"address">> => #{<<"key">> => <<"address-key">>, <<"name">> => <<"Home">>}
+        }
+    },
+    OrgContext = #{
+        kind => <<"org">>,
+        key => <<"org-key">>,
+        attributes => #{<<"plan">> => <<"gold">>}
+    },
+    _ = ldclient:variation(<<"flag-key">>, UserContext, false),
+    ldclient:variation(<<"flag-key">>, ldclient_context:new_multi_from([UserContext, OrgContext]), false).
+
+%% set/3 and set/4 accept the atom names of context fields, and set those fields.
+use_set_with_context_field_names() ->
+    Context = ldclient_context:set(private_attributes, [<<"email">>],
+        ldclient_context:set(anonymous, true,
+        ldclient_context:set(name, <<"Sandy">>,
+        ldclient_context:set(kind, <<"user">>,
+        ldclient_context:set(key, <<"user-key">>,
+        ldclient_context:new(<<"before-key">>)))))),
+    MultiContext = ldclient_context:set(<<"org">>, name, <<"The Org">>,
+        ldclient_context:new_multi_from([Context, ldclient_context:new(<<"org-key">>, <<"org">>)])),
+    ldclient:variation(<<"flag-key">>, MultiContext, false).
 
 use_variation_with_all_types_context() ->
     ldclient:variation(<<"flag-key">>,

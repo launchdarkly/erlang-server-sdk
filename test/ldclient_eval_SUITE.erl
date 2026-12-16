@@ -74,6 +74,8 @@
     malformed_segment_rollout/1,
     detects_circular_reference/1,
     no_events_for_invalid_context/1,
+    reserved_attribute_names_return_default_without_events/1,
+    reserved_names_in_nested_attributes_are_evaluated/1,
     unknown_flag_with_invalid_context/1,
     invalid_context_does_not_crash_the_event_server/1,
     exception_with_invalid_context_sends_no_event/1,
@@ -150,6 +152,8 @@ all() ->
         malformed_segment_rollout,
         detects_circular_reference,
         no_events_for_invalid_context,
+        reserved_attribute_names_return_default_without_events,
+        reserved_names_in_nested_attributes_are_evaluated,
         unknown_flag_with_invalid_context,
         invalid_context_does_not_crash_the_event_server,
         exception_with_invalid_context_sends_no_event,
@@ -1363,6 +1367,44 @@ detects_circular_reference(_) ->
 no_events_for_invalid_context(_) ->
     {{null,"foo",{error,user_not_specified}}, []} =
         ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, #{}, "foo").
+
+reserved_attribute_names_return_default_without_events(_) ->
+    %% These names belong to context fields. In the attributes map they would
+    %% make the event output disagree with the evaluation.
+    Names = [<<"key">>, <<"kind">>, <<"anonymous">>, <<"name">>, <<"private_attributes">>, <<"_meta">>,
+        key, kind, anonymous, name, private_attributes, '_meta'],
+    Contexts = lists:flatmap(fun(Name) ->
+        Attributes = #{Name => <<"attribute-value">>},
+        [
+            #{kind => <<"user">>, key => <<"user-key">>, attributes => Attributes},
+            #{
+                kind => <<"multi">>,
+                <<"user">> => #{key => <<"user-key">>},
+                <<"org">> => #{key => <<"org-key">>, attributes => Attributes}
+            }
+        ]
+    end, Names),
+    lists:foreach(fun(Context) ->
+        lists:foreach(fun(FlagKey) ->
+            {{null, "foo", {error, user_not_specified}}, []} =
+                ldclient_eval:flag_key_for_context(default, FlagKey, Context, "foo")
+        end, [<<"keep-it-off">>, <<"flag-that-does-not-exist">>, <<"keep-it-deleted">>]),
+        "foo" = ldclient:variation(<<"keep-it-off">>, Context, "foo"),
+        {null, "foo", {error, user_not_specified}} = ldclient:variation_detail(<<"keep-it-off">>, Context, "foo")
+    end, Contexts).
+
+reserved_names_in_nested_attributes_are_evaluated(_) ->
+    Address = #{<<"key">> => <<"address-key">>, <<"kind">> => <<"home">>, <<"name">> => <<"Home">>},
+    Context = #{kind => <<"user">>, key => <<"user-key">>, attributes => #{<<"address">> => Address}},
+    {{1, false, off}, [#{type := feature_request, context := Context}]} =
+        ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, Context, "foo"),
+    MultiContext = #{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>},
+        <<"org">> => #{key => <<"org-key">>, attributes => #{<<"address">> => Address}}
+    },
+    {{1, false, off}, [#{type := feature_request, context := MultiContext}]} =
+        ldclient_eval:flag_key_for_context(default, <<"keep-it-off">>, MultiContext, "foo").
 
 unknown_flag_with_invalid_context(_) ->
     %% The unknown-flag and deleted-flag paths used to create an event carrying
