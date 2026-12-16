@@ -30,7 +30,8 @@ all() ->
         instance_at_its_restart_limit_stays_down_until_a_stop,
         stop_all_stops_an_instance_at_its_restart_limit,
         failing_update_processor_stops_without_a_restart_of_the_instance,
-        store_name_of_another_instance_fails_the_start_at_once
+        store_name_of_another_instance_fails_the_start_at_once,
+        application_stop_removes_the_settings_and_the_states
     ].
 
 init_per_suite(Config) ->
@@ -666,3 +667,34 @@ store_name_of_another_instance_fails_the_start_at_once(_) ->
     ok = assert_free(second_named_tag),
     true = is_pid(whereis(sup_name(first_named_tag))),
     ok = ldclient:stop_instance(first_named_tag).
+
+%% An application stop stops the supervision tree first, and then calls
+%% ldclient_app:stop/1. At that time the settings of the tags still exist.
+%% Then the process that owns the settings and state tables exits, and the
+%% tables go with it. A new start of the application has no tags.
+application_stop_removes_the_settings_and_the_states(_) ->
+    Self = self(),
+    ok = ldclient:start_instance("sdk-key", app_stop_tag, instance_options(#{})),
+    Owner = ets:info(ldclient_instance_settings, owner),
+    Owner = ets:info(ldclient_update_processor_initialization, owner),
+    Ref = erlang:monitor(process, Owner),
+    ok = meck:new(ldclient_app, [passthrough]),
+    try
+        ok = meck:expect(ldclient_app, stop, fun(State) ->
+            Self ! {app_stop, whereis(ldclient_sup), ets:lookup(ldclient_instance_settings, app_stop_tag)},
+            meck:passthrough([State])
+        end),
+        ok = application:stop(ldclient)
+    after
+        meck:unload(ldclient_app)
+    end,
+    receive
+        {app_stop, undefined, [{app_stop_tag, _}]} -> ok
+    after 5000 ->
+        ct:fail("ldclient_app:stop/1 did not run after the supervision tree stopped")
+    end,
+    receive {'DOWN', Ref, process, Owner, _} -> ok after 5000 -> ct:fail("The owner did not exit") end,
+    undefined = ets:info(ldclient_instance_settings),
+    undefined = ets:info(ldclient_update_processor_initialization),
+    {ok, _} = application:ensure_all_started(ldclient),
+    [] = ldclient_config:get_registered_tags().

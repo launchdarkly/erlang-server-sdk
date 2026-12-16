@@ -21,5 +21,8 @@ start(_Type, _Args) ->
     ok = ldclient_config:init(),
     ldclient_sup:start_link().
 
+%% The application master calls this function after the supervision tree
+%% has stopped, so no instance runs. The settings and state tables go when
+%% the process that called start/2 exits, after this function returns.
 stop(_State) ->
-    ldclient:stop_all_instances().
+    ok.
