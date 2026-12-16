@@ -107,112 +107,11 @@ ok = logger:set_module_level(ldclient_eval, error).
 Logger.put_module_level(:ldclient_eval, :error)
 ```
 
-#### Filtering SDK logs
-
-SDK log events have no domain. To select or drop them in a handler, use a filter that matches the module that logged the event. The name of every SDK module starts with `ldclient`. Add a filter function like this one to your application:
-
-```erlang
--module(my_log_filters).
--export([ldclient/2]).
-
-%% Action is log or stop.
-ldclient(#{meta := #{mfa := {Module, _, _}}} = Event, Action) ->
-    case atom_to_binary(Module) of
-        <<"ldclient", _/binary>> when Action =:= log -> Event;
-        <<"ldclient", _/binary>> -> stop;
-        _ -> ignore
-    end;
-ldclient(_Event, _Action) ->
-    ignore.
-```
-
-```elixir
-defmodule MyApp.LogFilters do
-  # action is :log or :stop.
-  def ldclient(%{meta: %{mfa: {module, _, _}}} = event, action) do
-    case Atom.to_string(module) do
-      "ldclient" <> _ when action == :log -> event
-      "ldclient" <> _ -> :stop
-      _ -> :ignore
-    end
-  end
-
-  def ldclient(_event, _action), do: :ignore
-end
-```
-
-With `log`, the filter passes SDK events. With `stop`, it drops them. The filter ignores other events, so the other filters of the handler and its `filter_default` decide what happens to them. The filter does not match the crash reports and supervisor reports that OTP logs for SDK processes, or the logs of the SDK's dependencies.
-
-To write the SDK's logs to their own file:
-
-```erlang
-ok = logger:add_handler(ldclient_log, logger_std_h, #{
-    config => #{file => "log/ldclient.log"},
-    filter_default => stop,
-    filters => [{ldclient_only, {fun my_log_filters:ldclient/2, log}}]
-}).
-```
-
-```elixir
-:ok = :logger.add_handler(:ldclient_log, :logger_std_h, %{
-  config: %{file: ~c"log/ldclient.log"},
-  filter_default: :stop,
-  filters: [ldclient_only: {&MyApp.LogFilters.ldclient/2, :log}]
-})
-```
-
-To keep the SDK's logs out of the default handler:
-
-```erlang
-ok = logger:add_handler_filter(default, drop_ldclient,
-    {fun my_log_filters:ldclient/2, stop}).
-```
-
-In Elixir 1.15 and later, the default handler is also named `:default`. In earlier versions, it is named `Logger`:
-
-```elixir
-:ok = :logger.add_handler_filter(:default, :drop_ldclient,
-  {&MyApp.LogFilters.ldclient/2, :stop})
-```
-
-To do both in `sys.config`, configure the handlers in the `logger` parameter of the `kernel` application. A `filters` key on the default handler replaces the default filters of OTP, so list them again:
-
-```erlang
-[{kernel,
-  [{logger,
-    [{handler, default, logger_std_h,
-      #{filter_default => stop,
-        filters => [{remote_gl, {fun logger_filters:remote_gl/2, stop}},
-                    {domain, {fun logger_filters:domain/2, {log, super, [otp, sasl]}}},
-                    {no_domain, {fun logger_filters:domain/2, {log, undefined, []}}},
-                    {drop_ldclient, {fun my_log_filters:ldclient/2, stop}}]}},
-     {handler, ldclient_log, logger_std_h,
-      #{config => #{file => "log/ldclient.log"},
-        filter_default => stop,
-        filters => [{ldclient_only, {fun my_log_filters:ldclient/2, log}}]}}]}]}].
-```
-
-In Elixir, configure the default handler in `config/config.exs`. A `filters` key replaces the `remote_gl` filter that Elixir adds, so list it again:
-
-```elixir
-config :logger, :default_handler,
-  filters: [
-    remote_gl: {&:logger_filters.remote_gl/2, :stop},
-    drop_ldclient: {&MyApp.LogFilters.ldclient/2, :stop}
-  ]
-```
-
-A handler filter does not change the log level. To send the SDK's informational messages to a handler, also set the application level as shown above.
-
-#### Replacing an `error_logger` report handler
-
-If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
-
 #### Using your own logger module
 
 By default, the SDK logs each event with `logger:log/4`. To handle the SDK's log events in your own code, set the `logger` parameter of the `ldclient` application to a module that implements the `ldclient_logger` behaviour. The module exports `log/4`, which takes the same arguments as `logger:log/4`: the level, a format string, the list of format arguments, and the metadata. The metadata holds the location of the call in the SDK: `mfa`, `file` and `line`.
 
-This module adds a domain to each SDK event:
+This module adds the domain `[my_app, ldclient]` to each SDK event. With this domain, you can route the SDK's logs, as in [Filtering SDK logs](#filtering-sdk-logs):
 
 ```erlang
 -module(my_ldclient_logger).
@@ -234,14 +133,14 @@ defmodule MyApp.LDClientLogger do
 end
 ```
 
-The OTP default handler does not print events with this domain. To print them, add a domain filter to the default handler:
+**In Erlang, this domain hides the SDK's warnings and errors from the default handler.** The OTP default handler prints only events with no domain or an OTP domain. To print the SDK's events in the default handler, add a domain filter to it:
 
 ```erlang
 ok = logger:add_handler_filter(default, my_app,
     {fun logger_filters:domain/2, {log, sub, [my_app]}}).
 ```
 
-The default handler of Elixir prints events with any domain.
+This filter passes events with the domain `[my_app]`, or a domain that starts with `my_app`, such as `[my_app, ldclient]`. The default handler of Elixir prints events with any domain, so it needs no filter.
 
 Set the module in `sys.config`:
 
@@ -270,6 +169,82 @@ The SDK reads the setting for each event, so a change applies to the next event.
 The SDK calls your module in the process that logs the event. This is an SDK process, or a process of your application that calls the SDK, for example to evaluate a flag. Keep the function short, and do not call the SDK from it: an SDK call can log an event, and the SDK then calls your module again.
 
 If your module raises an exception, the SDK logs the event and an error about the exception with `logger:log/4`, and continues. If the value is not a module that exports `log/4`, the SDK logs with `logger:log/4`. When the `ldclient` application starts with such a value, the SDK logs a warning.
+
+#### Filtering SDK logs
+
+SDK log events have no domain. To route them, set a logger module that adds a domain, as in [Using your own logger module](#using-your-own-logger-module). Then use the OTP domain filter, `logger_filters:domain/2`, to select or drop the SDK's events in a handler. The examples in this section use the domain `[my_app, ldclient]`.
+
+To write the SDK's logs to their own file, add a handler that logs only the events with this domain:
+
+```erlang
+ok = logger:add_handler(ldclient_log, logger_std_h, #{
+    config => #{file => "log/ldclient.log"},
+    filter_default => stop,
+    filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [my_app, ldclient]}}}]
+}).
+```
+
+```elixir
+:ok = :logger.add_handler(:ldclient_log, :logger_std_h, %{
+  config: %{file: ~c"log/ldclient.log"},
+  filter_default: :stop,
+  filters: [ldclient_only: {&:logger_filters.domain/2, {:log, :sub, [:my_app, :ldclient]}}]
+})
+```
+
+To keep the SDK's logs out of the default handler in Erlang, you do not need a filter. The OTP default handler does not print events with the domain `[my_app, ldclient]`. In Elixir, the default handler prints events with any domain, so add a filter that drops the SDK's events:
+
+```elixir
+:ok = :logger.add_handler_filter(:default, :drop_ldclient,
+  {&:logger_filters.domain/2, {:stop, :sub, [:my_app, :ldclient]}})
+```
+
+To do both in `sys.config`, set the logger module in the `ldclient` application, and add the handler in the `logger` parameter of the `kernel` application. The default handler does not change:
+
+```erlang
+[{kernel,
+  [{logger,
+    [{handler, ldclient_log, logger_std_h,
+      #{config => #{file => "log/ldclient.log"},
+        filter_default => stop,
+        filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [my_app, ldclient]}}}]}}]}]},
+ {ldclient, [{logger, my_ldclient_logger}]}].
+```
+
+In Elixir, configure both in `config/config.exs`. A `filters` key on the default handler replaces the `remote_gl` filter that Elixir adds, so list it again. Put the handler for the file in the `logger` key of your application:
+
+```elixir
+config :ldclient, logger: MyApp.LDClientLogger
+
+config :logger, :default_handler,
+  filters: [
+    remote_gl: {&:logger_filters.remote_gl/2, :stop},
+    drop_ldclient: {&:logger_filters.domain/2, {:stop, :sub, [:my_app, :ldclient]}}
+  ]
+
+config :my_app, :logger, [
+  {:handler, :ldclient_log, :logger_std_h,
+   %{
+     config: %{file: ~c"log/ldclient.log"},
+     filter_default: :stop,
+     filters: [ldclient_only: {&:logger_filters.domain/2, {:log, :sub, [:my_app, :ldclient]}}]
+   }}
+]
+```
+
+Elixir adds the handlers in the `logger` key of your application when you call `Logger.add_handlers/1`. Call it in the `start/2` callback of your application, before you start an SDK instance:
+
+```elixir
+Logger.add_handlers(:my_app)
+```
+
+These filters select only the events that the SDK logs through your module. They do not select the crash reports and supervisor reports that OTP logs for SDK processes, or the logs of the SDK's dependencies. They also do not select the events that the SDK logs with `logger:log/4` when your module raises an exception.
+
+A handler filter does not change the log level. To send the SDK's informational messages to a handler, also set the application level, as in [Showing the SDK's informational messages](#showing-the-sdks-informational-messages).
+
+#### Replacing an `error_logger` report handler
+
+If your application captures SDK logs with `error_logger:add_report_handler/1,2`, that handler no longer receives them in 4.0. Replace it with a `logger` handler that uses the domain filter in [Filtering SDK logs](#filtering-sdk-logs). A `logger` handler is a module that exports `log/2`. To learn more, read [Logger](https://www.erlang.org/doc/apps/kernel/logger_chapter) in the OTP documentation.
 
 ### Understanding changes to `start_instance` return values
 
