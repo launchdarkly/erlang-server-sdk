@@ -1172,7 +1172,7 @@ name_that_is_not_a_string_creates_no_events(_) ->
         }
     ], _} = receive_events().
 
-%% Events carry a binary name. A null name is valid, and the event keeps it as null.
+%% Events carry a binary name. The SDK treats a null name as no name, but the event keeps it as null.
 string_and_null_names_reach_events(_) ->
     Contexts = [
         ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"name-key">>)),
@@ -1200,8 +1200,8 @@ string_and_null_names_reach_events(_) ->
     Expected = [EventContext || #{<<"kind">> := <<"identify">>, <<"context">> := EventContext} <- Events],
     4 = length(Events).
 
-%% A nil or an undefined name is the same as no name. The context is valid, and the identify event does not
-%% contain the name. It does not contain the strings "nil" or "undefined".
+%% The SDK treats a nil or an undefined name as no name. The identify event does not contain the name. It does
+%% not contain the strings "nil" or "undefined".
 nil_and_undefined_names_are_left_out_of_identify_events(_) ->
     Contexts = [
         ldclient_context:set(name, nil, ldclient_context:new(<<"nil-key">>)),

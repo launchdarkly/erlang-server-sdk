@@ -417,7 +417,8 @@ set_private_attributes(ContextKind, AttributeValues, Context) ->
 %%
 %% If the attribute value does not exist, then the null atom will be returned.
 %%
-%% A name of `nil' or `undefined' is the same as no name, so the result for the name is the null atom.
+%% A name must be a binary. The SDK treats a `nil' or `undefined' name as no name, so the result for the name is
+%% the null atom.
 %% @end
 -spec get(
     ContextKind :: kind_value(),
@@ -475,9 +476,9 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
 %%     '-', '.', and '_'. A map without a kind is not valid.
 %%
-%% 3.) A valid name, if the context has one. The name must be a binary. A name of `null', `nil' or `undefined'
-%%     is the same as no name. JSON null decodes to `null', and the Elixir nil is the atom `nil'. Other values,
-%%     such as other atoms, numbers, lists and maps, are not valid. A charlist is a list.
+%% 3.) A name that is a binary, if the context has a name. The SDK treats a `null', `nil' or `undefined' name
+%%     as no name. Other values, such as other atoms, numbers, lists and maps, make the context invalid. A
+%%     charlist is a list.
 %%
 %% 4.) All parts of a multi context meet #1, #2 and #3.
 %%
@@ -738,8 +739,9 @@ validate_key(#{key := Key}) when is_binary(Key) -> ok;
 validate_key(#{key := _Key}) -> {error, <<"the context key is not a binary">>};
 validate_key(_Context) -> {error, <<"the context has no key">>}.
 
-%% The name is optional. A null, nil or undefined name is the same as no name. JSON null decodes to null.
-%% The Elixir nil is the atom nil.
+%% The name is optional. If the context has a name, the name must be a binary. The SDK treats a null, nil or
+%% undefined name as no name and does not reject the context. JSON null decodes to null. The Elixir nil is the
+%% atom nil.
 %% The kind is valid at this point, so the description can contain it. It does not contain the name.
 -spec validate_name(Kind :: kind_value(), Context :: map()) -> ok | {error, binary()}.
 validate_name(_Kind, #{name := Name}) when is_binary(Name) -> ok;

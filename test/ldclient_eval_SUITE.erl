@@ -331,7 +331,8 @@ name_that_is_not_a_string_is_invalid(_) ->
             {ldclient:variation_detail(<<"keep-it-off">>, Context, "foo"), Context}
     end, Contexts).
 
-%% A binary name, a null, nil or undefined name, and no name are valid. The
+%% The SDK evaluates a context with a binary name or no name. It treats a null,
+%% nil or undefined name as no name, so it evaluates that context too. The
 %% evaluation creates an event with the context.
 string_and_null_names_are_evaluated(_) ->
     Contexts = [

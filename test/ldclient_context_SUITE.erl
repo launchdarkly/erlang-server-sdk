@@ -35,8 +35,8 @@
     can_validate_multi_context/1,
     name_that_is_not_a_string_is_not_valid/1,
     name_that_is_not_a_string_is_not_valid_in_multi_context/1,
-    string_null_and_absent_names_are_valid/1,
-    nil_and_undefined_names_are_valid/1,
+    string_names_are_valid_and_null_names_are_treated_as_no_name/1,
+    nil_and_undefined_names_are_treated_as_no_name/1,
     nil_and_undefined_names_get_null/1,
     invalid_contexts_are_described/1,
     can_set_private_attributes/1,
@@ -82,8 +82,8 @@ all() ->
         can_validate_multi_context,
         name_that_is_not_a_string_is_not_valid,
         name_that_is_not_a_string_is_not_valid_in_multi_context,
-        string_null_and_absent_names_are_valid,
-        nil_and_undefined_names_are_valid,
+        string_names_are_valid_and_null_names_are_treated_as_no_name,
+        nil_and_undefined_names_are_treated_as_no_name,
         nil_and_undefined_names_get_null,
         invalid_contexts_are_described,
         can_set_private_attributes,
@@ -476,8 +476,8 @@ name_that_is_not_a_string_is_not_valid_in_multi_context(_) ->
         end, Cases)
     end, names_that_are_not_strings()).
 
-%% A binary name is valid, and so is no name. A null name is the same as no name. JSON null decodes to null.
-string_null_and_absent_names_are_valid(_) ->
+%% A binary name is valid, and so is no name. The SDK treats a null name as no name. JSON null decodes to null.
+string_names_are_valid_and_null_names_are_treated_as_no_name(_) ->
     lists:foreach(fun(Name) ->
         Cases = [
             #{kind => <<"user">>, key => <<"user-key">>, name => Name},
@@ -511,9 +511,9 @@ string_null_and_absent_names_are_valid(_) ->
     #{<<"org">> := #{name := null}} = MultiFromMap = ldclient_context:new_from_map(MultiJson),
     ok = ldclient_context:validate(MultiFromMap).
 
-%% The Elixir nil and the Erlang undefined are the same as no name. set/3, set/4 and new_from_map/1 keep the
-%% value as given, and the context is valid.
-nil_and_undefined_names_are_valid(_) ->
+%% The SDK treats the Elixir nil and the Erlang undefined as no name. set/3, set/4 and new_from_map/1 keep the
+%% value as given, and validation accepts the context.
+nil_and_undefined_names_are_treated_as_no_name(_) ->
     lists:foreach(fun(Name) ->
         SingleCases = [
             #{kind => <<"user">>, key => <<"user-key">>, name => Name},
