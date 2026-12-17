@@ -447,105 +447,119 @@ For a context of another kind, give the kind as the second argument:
 :ldclient_context.new("org-key-123abc", "org")
 ```
 
-You can also create a context from a map with `ldclient_context:new_from_map/1`. The map must have the shape of a context: put the custom attributes in the `attributes` map, and use context attribute names in `private_attributes`. The map must have a `kind`. If the map has no `kind`, the result is an invalid context.
+You can also create a context from a map with `ldclient_context:new_from_map/1`. The map must have the shape of a context, including a `kind`. If the map has no `kind`, the result is an invalid context.
 
-Do not pass a map in the 3.x user format to `new_from_map/1`. A map in this format has no `kind`, so the result is an invalid context. If you add a `kind` to the map, the function still does not convert the fields of a user. It keeps top-level keys such as `email`, `custom` and `private_attribute_names` at the top level of the context. Evaluations do not read these keys, so rules on these attributes do not match. The SDK sends these keys in analytics events. Because `private_attribute_names` is not a context field, the SDK does not redact the attributes that it names. To convert a user map, read [Converting a map in the 3.x user format](#converting-a-map-in-the-3x-user-format).
+Do not pass a map in the 3.x user format to `new_from_map/1`. A map in this format has no `kind`, so the result is an invalid context. If you add a `kind` to the map, the function still does not convert the fields of a user. It keeps top-level keys such as `email`, `custom` and `private_attribute_names` at the top level of the context. Evaluations do not read these keys, so rules on these attributes do not match. The SDK sends these keys in analytics events. Because `private_attribute_names` is not a context field, the SDK does not redact the attributes that it names. To write a user as a context map, read [Understanding the shape of a context](#understanding-the-shape-of-a-context).
 
-```erlang
-Context = ldclient_context:new_from_map(#{
-    kind => <<"user">>,
-    key => <<"user-key-123abc">>,
-    name => <<"Sandy">>,
-    private_attributes => [<<"email">>],
-    attributes => #{
-        email => <<"sandy@example.com">>,
-        groups => [<<"beta_testers">>]
-    }
-}).
-```
+#### Understanding the shape of a context
 
-```elixir
-context = :ldclient_context.new_from_map(%{
-  kind: "user",
-  key: "user-key-123abc",
-  name: "Sandy",
-  private_attributes: ["email"],
-  attributes: %{email: "sandy@example.com", groups: ["beta_testers"]}
-})
-```
+A context map has the fields `kind`, `key`, `name`, `anonymous` and `private_attributes` at the top level. `kind` and `key` are required. Every other attribute is an entry in the `attributes` map. A context has no `custom` map: each custom attribute of a user is an attribute of its own.
 
-#### Mapping user fields to context attributes
-
-In 3.x, the SDK renamed some user fields when it converted a user to a context. To keep the flag rules that target these attributes working, use the context names:
+In 3.x, the SDK moved and renamed the fields of each user when it converted the user to a context. To keep the flag rules on these attributes working, put each field where the context has it:
 
 | 3.x user field | 4.0 context |
 |---|---|
+| No field | `kind`, with the value `<<"user">>` |
 | `key` | `key` |
 | `name` | `name` |
 | `anonymous` | `anonymous` |
-| `ip`, `country`, `email`, `avatar` | The attributes `<<"ip">>`, `<<"country">>`, `<<"email">>` and `<<"avatar">>` |
-| `first_name`, `last_name` | The attributes `<<"firstName">>` and `<<"lastName">>` |
-| Each entry in `custom` | An attribute with the same name |
 | `private_attribute_names` | `private_attributes` |
+| `ip`, `country`, `email`, `avatar` | `<<"ip">>`, `<<"country">>`, `<<"email">>` and `<<"avatar">>` in `attributes` |
+| `first_name`, `last_name` | `<<"firstName">>` and `<<"lastName">>` in `attributes` |
+| `custom` | No equivalent. Put each entry of `custom` in `attributes`, with the same name. |
+| Any other key | No equivalent. In 3.x, the SDK dropped other keys when it converted a user, so evaluations and events did not use them. Leave them out of the context. |
 
 A private attribute of a context uses the attribute name of the context, such as `<<"firstName">>`. If the value starts with `/`, it is a path to a value in a nested attribute. In 3.x, the SDK used each private attribute name of a user as a literal attribute name.
 
-#### Converting a map in the 3.x user format
+`ldclient_context:set/3` does not rename attributes. For example, `ldclient_context:set(first_name, <<"Sandy">>, Context)` sets the attribute `<<"first_name">>`, so rules on `firstName` do not match it.
 
-If your application keeps users in the 3.x format, for example in a session store, convert each user to a context. This function follows the table in [Mapping user fields to context attributes](#mapping-user-fields-to-context-attributes). It copies the private attribute names without changes, so they must use the context attribute names.
+In 3.x, a user with every user field looks like this:
 
 ```erlang
-%% Convert a map in the 3.x user format to a user context.
-user_to_context(#{key := Key} = User) ->
-    Custom = maps:get(custom, User, #{}),
-    WithCustom = maps:fold(fun ldclient_context:set/3, ldclient_context:new(Key), Custom),
-    WithFields = maps:fold(fun set_user_field/3, WithCustom, User),
-    PrivateNames = maps:get(private_attribute_names, User, []),
-    ldclient_context:set_private_attributes(PrivateNames, WithFields).
-
-set_user_field(first_name, Value, Context) -> ldclient_context:set(<<"firstName">>, Value, Context);
-set_user_field(last_name, Value, Context) -> ldclient_context:set(<<"lastName">>, Value, Context);
-set_user_field(Field, Value, Context) when Field =:= name; Field =:= anonymous; Field =:= ip;
-        Field =:= country; Field =:= email; Field =:= avatar ->
-    ldclient_context:set(Field, Value, Context);
-set_user_field(_Field, _Value, Context) ->
-    Context.
+User = #{
+    key => <<"user-key-123abc">>,
+    name => <<"Sandy Smith">>,
+    anonymous => false,
+    private_attribute_names => [<<"email">>],
+    ip => <<"192.0.2.1">>,
+    country => <<"US">>,
+    email => <<"sandy@example.com">>,
+    avatar => <<"https://example.com/sandy.png">>,
+    first_name => <<"Sandy">>,
+    last_name => <<"Smith">>,
+    custom => #{<<"groups">> => [<<"beta_testers">>]}
+}.
 ```
 
 ```elixir
-defmodule MyApp.Users do
-  # Convert a map in the 3.x user format to a user context.
-  def to_context(%{key: key} = user) do
-    custom = Map.get(user, :custom, %{})
-    context = Enum.reduce(custom, :ldclient_context.new(key), fn {name, value}, acc ->
-      :ldclient_context.set(name, value, acc)
-    end)
-    context = Enum.reduce(user, context, &set_user_field/2)
-    :ldclient_context.set_private_attributes(Map.get(user, :private_attribute_names, []), context)
-  end
-
-  defp set_user_field({:first_name, value}, context), do: :ldclient_context.set("firstName", value, context)
-  defp set_user_field({:last_name, value}, context), do: :ldclient_context.set("lastName", value, context)
-
-  defp set_user_field({field, value}, context)
-       when field in [:name, :anonymous, :ip, :country, :email, :avatar],
-       do: :ldclient_context.set(field, value, context)
-
-  defp set_user_field(_field, context), do: context
-end
+user = %{
+  key: "user-key-123abc",
+  name: "Sandy Smith",
+  anonymous: false,
+  private_attribute_names: ["email"],
+  ip: "192.0.2.1",
+  country: "US",
+  email: "sandy@example.com",
+  avatar: "https://example.com/sandy.png",
+  first_name: "Sandy",
+  last_name: "Smith",
+  custom: %{"groups" => ["beta_testers"]}
+}
 ```
+
+In 4.0, the same user is this context:
+
+```erlang
+Context = #{
+    kind => <<"user">>,
+    key => <<"user-key-123abc">>,
+    name => <<"Sandy Smith">>,
+    anonymous => false,
+    private_attributes => [<<"email">>],
+    attributes => #{
+        <<"ip">> => <<"192.0.2.1">>,
+        <<"country">> => <<"US">>,
+        <<"email">> => <<"sandy@example.com">>,
+        <<"avatar">> => <<"https://example.com/sandy.png">>,
+        <<"firstName">> => <<"Sandy">>,
+        <<"lastName">> => <<"Smith">>,
+        <<"groups">> => [<<"beta_testers">>]
+    }
+}.
+```
+
+```elixir
+context = %{
+  kind: "user",
+  key: "user-key-123abc",
+  name: "Sandy Smith",
+  anonymous: false,
+  private_attributes: ["email"],
+  attributes: %{
+    "ip" => "192.0.2.1",
+    "country" => "US",
+    "email" => "sandy@example.com",
+    "avatar" => "https://example.com/sandy.png",
+    "firstName" => "Sandy",
+    "lastName" => "Smith",
+    "groups" => ["beta_testers"]
+  }
+}
+```
+
+You can pass this map to the `ldclient` functions as it is. Evaluations do not find an attribute whose name is an atom, so use binaries for the names in `attributes`. If you build the map with atom names, such as `email`, create the context with `ldclient_context:new_from_map/1`, which converts the names to binaries.
 
 #### Replacing the removed functions and types
 
 | Removed in 4.0 | Use instead |
 |---|---|
 | `ldclient_user:new/1` | `ldclient_context:new/1` |
-| `ldclient_user:new_from_map/1` | `ldclient_context:new/1` with `ldclient_context:set/3`. To convert a map in the 3.x user format, read [Converting a map in the 3.x user format](#converting-a-map-in-the-3x-user-format). `ldclient_context:new_from_map/1` does not convert these maps. |
+| `ldclient_user:new_from_map/1` | `ldclient_context:new/1` with `ldclient_context:set/3`. To write a map in the 3.x user format as a context map, read [Understanding the shape of a context](#understanding-the-shape-of-a-context). `ldclient_context:new_from_map/1` does not convert these maps. |
 | `ldclient_user:get/2` | `ldclient_context:get/3` |
 | `ldclient_user:set/3` | `ldclient_context:set/3` |
 | `ldclient_user:set_private_attribute_names/2` | `ldclient_context:set_private_attributes/2` |
 | `ldclient_user:scrub/2`, `ldclient_user:event_format/1` | No replacement. The SDK removes private attributes when it sends events. |
-| `ldclient_context:new_from_user/1` | `ldclient_context:new/1` with `ldclient_context:set/3`. To convert a map in the 3.x user format, read [Converting a map in the 3.x user format](#converting-a-map-in-the-3x-user-format). `ldclient_context:new_from_map/1` does not convert these maps. |
+| `ldclient_context:new_from_user/1` | `ldclient_context:new/1` with `ldclient_context:set/3`. To write a map in the 3.x user format as a context map, read [Understanding the shape of a context](#understanding-the-shape-of-a-context). `ldclient_context:new_from_map/1` does not convert these maps. |
 | `ldclient_context:is_valid/2` | `ldclient_context:is_valid/1`. An empty key always makes a context invalid. |
 | `ldclient_user:user()` | `ldclient_context:context()` |
 | `ldclient_user:key()` | `ldclient_context:key()` |
