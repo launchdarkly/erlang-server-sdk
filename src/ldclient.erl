@@ -347,7 +347,8 @@ track_metric(Key, Context, Data, Metric, Tag) ->
 %% @doc Call a function when the context is valid for an event. Otherwise log a warning that says why the
 %% context is not valid, and return ok.
 %%
-%% The context must have a valid kind and a key that is not empty. Each context of a multi context must too.
+%% The context must have a valid kind and a key that is not empty. If it has a name, the name must be a binary.
+%% Each context of a multi context must too. The SDK treats a `null', `nil' or `undefined' name as no name.
 %% See {@link ldclient_context:is_valid/1}.
 %% @private
 %% @end

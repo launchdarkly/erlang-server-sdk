@@ -33,6 +33,11 @@
     can_create_multi_context_from_map/1,
     can_validate_single_context/1,
     can_validate_multi_context/1,
+    name_that_is_not_a_string_is_not_valid/1,
+    name_that_is_not_a_string_is_not_valid_in_multi_context/1,
+    string_names_are_valid_and_null_names_are_treated_as_no_name/1,
+    nil_and_undefined_names_are_treated_as_no_name/1,
+    nil_and_undefined_names_get_null/1,
     invalid_contexts_are_described/1,
     can_set_private_attributes/1,
     can_get_built_in_attributes/1,
@@ -75,6 +80,11 @@ all() ->
         can_create_multi_context_from_map,
         can_validate_single_context,
         can_validate_multi_context,
+        name_that_is_not_a_string_is_not_valid,
+        name_that_is_not_a_string_is_not_valid_in_multi_context,
+        string_names_are_valid_and_null_names_are_treated_as_no_name,
+        nil_and_undefined_names_are_treated_as_no_name,
+        nil_and_undefined_names_get_null,
         invalid_contexts_are_described,
         can_set_private_attributes,
         can_get_built_in_attributes,
@@ -104,6 +114,18 @@ end_per_testcase(_, _Config) ->
 %%====================================================================
 %% Helpers
 %%====================================================================
+
+%% Values that are not strings. "Sandy" is a list, the same as an Elixir charlist. The atoms null, nil and
+%% undefined are the same as no name, so they are not in this list.
+names_that_are_not_strings() ->
+    [123, 1.5, true, false, 'Sandy', 'Nil', "nil", "Sandy", [], [<<"Sandy">>], #{<<"first">> => <<"Sandy">>}].
+
+%% A multi-context with a user and an org context.
+user_and_org() ->
+    ldclient_context:new_multi_from([
+        ldclient_context:new(<<"user-key">>),
+        ldclient_context:new(<<"org-key">>, <<"org">>)
+    ]).
 
 %%====================================================================
 %% Tests
@@ -403,6 +425,153 @@ can_validate_multi_context(_) ->
         <<"org">> => #{key => <<"org-key">>}
     }).
 
+%% set/3 and new_from_map/1 put the value in the name field. The context is then not valid.
+name_that_is_not_a_string_is_not_valid(_) ->
+    UserDescription = <<"the name of the \"user\" context is not a string">>,
+    OrgDescription = <<"the name of the \"org\" context is not a string">>,
+    lists:foreach(fun(Name) ->
+        Cases = [
+            {#{kind => <<"user">>, key => <<"user-key">>, name => Name}, UserDescription},
+            {ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)), UserDescription},
+            {ldclient_context:set(<<"name">>, Name, ldclient_context:new(<<"user-key">>)), UserDescription},
+            {ldclient_context:set(<<"org">>, name, Name, ldclient_context:new(<<"org-key">>, <<"org">>)),
+                OrgDescription},
+            {ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"user-key">>, name => Name}),
+                UserDescription},
+            {ldclient_context:new_from_map(#{<<"kind">> => <<"org">>, <<"key">> => <<"org-key">>, <<"name">> => Name}),
+                OrgDescription}
+        ],
+        lists:foreach(fun({Context, Description}) ->
+            #{name := Name} = Context,
+            {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
+            {false, Context} = {ldclient_context:is_valid(Context), Context}
+        end, Cases)
+    end, names_that_are_not_strings()).
+
+name_that_is_not_a_string_is_not_valid_in_multi_context(_) ->
+    Description = <<"in the multi-context, the name of the \"org\" context is not a string">>,
+    lists:foreach(fun(Name) ->
+        Cases = [
+            #{
+                kind => <<"multi">>,
+                <<"user">> => #{key => <<"user-key">>, name => <<"Sandy">>},
+                <<"org">> => #{key => <<"org-key">>, name => Name}
+            },
+            ldclient_context:set(<<"org">>, name, Name, user_and_org()),
+            ldclient_context:set(<<"org">>, <<"name">>, Name, user_and_org()),
+            ldclient_context:new_multi_from([
+                ldclient_context:new(<<"user-key">>),
+                ldclient_context:set(name, Name, ldclient_context:new(<<"org-key">>, <<"org">>))
+            ]),
+            ldclient_context:new_from_map(#{
+                kind => <<"multi">>,
+                user => #{key => <<"user-key">>},
+                org => #{key => <<"org-key">>, <<"name">> => Name}
+            })
+        ],
+        lists:foreach(fun(Context) ->
+            #{<<"org">> := #{name := Name}} = Context,
+            {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
+            {false, Context} = {ldclient_context:is_valid(Context), Context}
+        end, Cases)
+    end, names_that_are_not_strings()).
+
+%% A binary name is valid, and so is no name. The SDK treats a null name as no name. JSON null decodes to null.
+string_names_are_valid_and_null_names_are_treated_as_no_name(_) ->
+    lists:foreach(fun(Name) ->
+        Cases = [
+            #{kind => <<"user">>, key => <<"user-key">>, name => Name},
+            ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:set(<<"name">>, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:new_from_map(#{<<"kind">> => <<"user">>, <<"key">> => <<"user-key">>, <<"name">> => Name}),
+            #{
+                kind => <<"multi">>,
+                <<"user">> => #{key => <<"user-key">>, name => Name},
+                <<"org">> => #{key => <<"org-key">>, name => Name}
+            },
+            ldclient_context:set(<<"org">>, name, Name, user_and_org())
+        ],
+        lists:foreach(fun(Context) ->
+            {ok, Context} = {ldclient_context:validate(Context), Context},
+            {true, Context} = {ldclient_context:is_valid(Context), Context}
+        end, Cases)
+    end, [<<"Sandy">>, <<>>, null]),
+    ok = ldclient_context:validate(ldclient_context:new(<<"user-key">>)),
+    ok = ldclient_context:validate(user_and_org()),
+    SingleJson = jsx:decode(<<"{\"kind\": \"user\", \"key\": \"user-key\", \"name\": null}">>, [return_maps]),
+    MultiJson = jsx:decode(<<
+        "{\"kind\": \"multi\", \"user\": {\"key\": \"user-key\"}, \"org\": {\"key\": \"org-key\", \"name\": null}}"
+    >>, [return_maps]),
+    #{name := null} = FromJson = ldclient_context:new_from_json(SingleJson),
+    ok = ldclient_context:validate(FromJson),
+    #{name := null} = FromMap = ldclient_context:new_from_map(SingleJson),
+    ok = ldclient_context:validate(FromMap),
+    #{<<"org">> := #{name := null}} = MultiFromJson = ldclient_context:new_from_json(MultiJson),
+    ok = ldclient_context:validate(MultiFromJson),
+    #{<<"org">> := #{name := null}} = MultiFromMap = ldclient_context:new_from_map(MultiJson),
+    ok = ldclient_context:validate(MultiFromMap).
+
+%% The SDK treats the Elixir nil and the Erlang undefined as no name. set/3, set/4 and new_from_map/1 keep the
+%% value as given, and validation accepts the context.
+nil_and_undefined_names_are_treated_as_no_name(_) ->
+    lists:foreach(fun(Name) ->
+        SingleCases = [
+            #{kind => <<"user">>, key => <<"user-key">>, name => Name},
+            ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:set(<<"name">>, Name, ldclient_context:new(<<"user-key">>)),
+            ldclient_context:set(<<"org">>, name, Name, ldclient_context:new(<<"org-key">>, <<"org">>)),
+            ldclient_context:new_from_map(#{kind => <<"user">>, key => <<"user-key">>, name => Name}),
+            ldclient_context:new_from_map(#{<<"kind">> => <<"org">>, <<"key">> => <<"org-key">>, <<"name">> => Name})
+        ],
+        MultiCases = [
+            #{
+                kind => <<"multi">>,
+                <<"user">> => #{key => <<"user-key">>, name => <<"Sandy">>},
+                <<"org">> => #{key => <<"org-key">>, name => Name}
+            },
+            ldclient_context:set(<<"org">>, name, Name, user_and_org()),
+            ldclient_context:set(<<"org">>, <<"name">>, Name, user_and_org()),
+            ldclient_context:new_multi_from([
+                ldclient_context:new(<<"user-key">>),
+                ldclient_context:set(name, Name, ldclient_context:new(<<"org-key">>, <<"org">>))
+            ]),
+            ldclient_context:new_from_map(#{
+                kind => <<"multi">>,
+                user => #{key => <<"user-key">>},
+                org => #{key => <<"org-key">>, <<"name">> => Name}
+            })
+        ],
+        lists:foreach(fun(Context) ->
+            #{name := Name} = Context,
+            {ok, Context} = {ldclient_context:validate(Context), Context},
+            {true, Context} = {ldclient_context:is_valid(Context), Context}
+        end, SingleCases),
+        lists:foreach(fun(Context) ->
+            #{<<"org">> := #{name := Name}} = Context,
+            {ok, Context} = {ldclient_context:validate(Context), Context},
+            {true, Context} = {ldclient_context:is_valid(Context), Context}
+        end, MultiCases)
+    end, [nil, undefined]).
+
+%% For a nil or an undefined name, get/3 returns null, the same as for a context without a name.
+nil_and_undefined_names_get_null(_) ->
+    lists:foreach(fun(Name) ->
+        Single = ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>)),
+        Multi = ldclient_context:set(<<"org">>, name, Name, user_and_org()),
+        {null, Name} = {ldclient_context:get(<<"user">>, <<"name">>, Single), Name},
+        {null, Name} = {ldclient_context:get(<<"user">>, ldclient_attribute_reference:new(<<"/name">>), Single), Name},
+        {null, Name} = {ldclient_context:get(<<"org">>, <<"name">>, Multi), Name},
+        %% The other attributes do not change.
+        <<"user-key">> = ldclient_context:get(<<"user">>, <<"key">>, Single),
+        <<"org-key">> = ldclient_context:get(<<"org">>, <<"key">>, Multi)
+    end, [nil, undefined, null]),
+    null = ldclient_context:get(<<"user">>, <<"name">>, ldclient_context:new(<<"user-key">>)),
+    %% The strings "nil" and "undefined" are names.
+    <<"nil">> = ldclient_context:get(<<"user">>, <<"name">>,
+        ldclient_context:set(name, <<"nil">>, ldclient_context:new(<<"user-key">>))),
+    <<"undefined">> = ldclient_context:get(<<"user">>, <<"name">>,
+        ldclient_context:set(name, <<"undefined">>, ldclient_context:new(<<"user-key">>))).
+
 %% The description of an invalid context says what is wrong with it. It
 %% does not contain the key or other values of the context.
 invalid_contexts_are_described(_) ->
@@ -427,7 +596,15 @@ invalid_contexts_are_described(_) ->
         {#{kind => <<"multi">>, <<"org">> => <<"not-a-context">>},
             <<"in the multi-context, the context is not a map">>},
         {#{kind => <<"multi">>, <<"us$er">> => #{key => <<"user-key">>}},
-            <<"in the multi-context, the context kind has characters that are not allowed">>}
+            <<"in the multi-context, the context kind has characters that are not allowed">>},
+        {#{kind => <<"user">>, key => <<"user-key">>, name => 123},
+            <<"the name of the \"user\" context is not a string">>},
+        {#{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>}, <<"org">> => #{key => <<"org-key">>, name => 123}},
+            <<"in the multi-context, the name of the \"org\" context is not a string">>},
+        %% The kind and the key are verified before the name.
+        {#{kind => <<"user">>, key => <<>>, name => 123}, <<"the context key is empty">>},
+        {#{kind => <<"bad$kind">>, key => <<"user-key">>, name => 123},
+            <<"the context kind has characters that are not allowed">>}
     ],
     lists:foreach(fun({Context, Description}) ->
         {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
