@@ -20,7 +20,7 @@
     can_redact_all_attributes_multi_context/1,
     can_redact_single_context_anonymous_attributes/1,
     can_redact_multi_context_anonymous_attributes/1,
-    nil_and_undefined_names_are_left_out/1
+    null_nil_and_undefined_names_are_left_out/1
 ]).
 
 %%====================================================================
@@ -39,7 +39,7 @@ all() ->
         can_redact_all_attributes_multi_context,
         can_redact_single_context_anonymous_attributes,
         can_redact_multi_context_anonymous_attributes,
-        nil_and_undefined_names_are_left_out
+        null_nil_and_undefined_names_are_left_out
     ].
 
 init_per_suite(Config) ->
@@ -322,23 +322,28 @@ can_redact_multi_context_anonymous_attributes(_) ->
         }
     } = ldclient_context_filter:format_context_for_event_with_anonyous_redaction([], TestContext).
 
-%% A nil or an undefined name is the same as no name. The formatted context does not contain it, and the
-%% redacted attributes do not list it. A null name stays in the formatted context.
-nil_and_undefined_names_are_left_out(_) ->
+%% A null, a nil or an undefined name is the same as no name. The formatted context does not contain it, and the
+%% redacted attributes do not list it. The formatted context is the same as for a context without a name.
+null_nil_and_undefined_names_are_left_out(_) ->
     Formats = [
         fun(C) -> ldclient_context_filter:format_context_for_event([], C) end,
         fun(C) -> ldclient_context_filter:format_context_for_event([ldclient_attribute_reference:new(<<"name">>)], C) end,
         fun(C) -> ldclient_context_filter:format_context_for_event(all, C) end,
         fun(C) -> ldclient_context_filter:format_context_for_event_with_anonyous_redaction([], C) end
     ],
-    lists:foreach(fun(Name) ->
+    Contexts = fun(SetName) ->
         Single = ldclient_context:set(<<"org">>, <<"anAttribute">>, <<"aValue">>,
-            ldclient_context:set(name, Name, ldclient_context:new(<<"org-key">>, <<"org">>))),
+            SetName(ldclient_context:new(<<"org-key">>, <<"org">>))),
         PrivateName = ldclient_context:set_private_attributes([<<"name">>], Single),
-        Anonymous = ldclient_context:set(anonymous, true, ldclient_context:set(name, Name, ldclient_context:new(<<"user-key">>))),
+        Anonymous = ldclient_context:set(anonymous, true, SetName(ldclient_context:new(<<"user-key">>))),
         Multi = ldclient_context:new_multi_from([Single, Anonymous]),
+        [Single, PrivateName, Anonymous, Multi]
+    end,
+    ContextsWithoutName = Contexts(fun(C) -> C end),
+    lists:foreach(fun(Name) ->
+        ContextsWithName = Contexts(fun(C) -> ldclient_context:set(name, Name, C) end),
         lists:foreach(fun(Format) ->
-            lists:foreach(fun(Context) ->
+            lists:foreach(fun({Context, ContextWithoutName}) ->
                 Formatted = Format(Context),
                 Parts = case Formatted of
                     #{<<"kind">> := <<"multi">>} -> [maps:get(<<"org">>, Formatted), maps:get(<<"user">>, Formatted)];
@@ -348,10 +353,9 @@ nil_and_undefined_names_are_left_out(_) ->
                     {false, Part} = {maps:is_key(<<"name">>, Part), Part},
                     Redacted = maps:get(<<"redactedAttributes">>, maps:get(<<"_meta">>, Part, #{}), []),
                     {false, Part} = {lists:member(<<"name">>, Redacted), Part}
-                end, Parts)
-            end, [Single, PrivateName, Anonymous, Multi])
+                end, Parts),
+                FormattedWithoutName = Format(ContextWithoutName),
+                {Name, FormattedWithoutName} = {Name, Formatted}
+            end, lists:zip(ContextsWithName, ContextsWithoutName))
         end, Formats)
-    end, [nil, undefined]),
-    NullName = ldclient_context:set(name, null, ldclient_context:new(<<"user-key">>)),
-    #{<<"kind">> := <<"user">>, <<"key">> := <<"user-key">>, <<"name">> := null} =
-        ldclient_context_filter:format_context_for_event([], NullName).
+    end, [null, nil, undefined]).

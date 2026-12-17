@@ -72,10 +72,11 @@ internal_format_context_for_event(PrivateAttributes, Context, _RedactAnonymous) 
 %% Internal functions
 %%===================================================================
 
-%% A nil or an undefined name is the same as no name, so the event does not contain it.
+%% A null, a nil or an undefined name is the same as no name, so the event does not contain it.
 %% This function runs before redaction, so the redacted attributes do not contain the name either.
 -spec remove_unset_name(Context :: map()) -> map().
-remove_unset_name(#{name := Name} = Context) when Name =:= nil; Name =:= undefined -> maps:remove(name, Context);
+remove_unset_name(#{name := Name} = Context) when Name =:= null; Name =:= nil; Name =:= undefined ->
+    maps:remove(name, Context);
 remove_unset_name(Context) -> Context.
 
 -spec merge_attributes(Context :: map(), Attributes :: map() | null) -> map().
