@@ -48,7 +48,7 @@ handle_evaluate_all_command(Tag, EvaluateAll) ->
 
 -spec handle_flush_events_command(Tag :: atom()) -> ok.
 handle_flush_events_command(Tag) ->
-    ldclient_event_server:flush(Tag).
+    ldclient:flush(async, Tag).
 
 -spec handle_identify_event_command(Tag :: atom(),
     IdentifyEvent :: ts_command_params:identify_event_params()) -> ok.

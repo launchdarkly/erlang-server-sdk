@@ -29,6 +29,8 @@
     add_flag_eval_events_flush_in_experiment_rule_match/1,
     map_without_kind_creates_no_events/1,
     empty_key_creates_no_events/1,
+    flush_sends_the_events_of_the_default_instance/1,
+    flush_sends_the_events_of_a_named_instance/1,
     name_that_is_not_a_string_creates_no_events/1,
     string_names_reach_events_and_null_names_are_left_out/1,
     null_nil_and_undefined_names_are_left_out_of_identify_events/1,
@@ -58,6 +60,8 @@ all() ->
         add_flag_eval_events_flush_in_experiment_rule_match,
         map_without_kind_creates_no_events,
         empty_key_creates_no_events,
+        flush_sends_the_events_of_the_default_instance,
+        flush_sends_the_events_of_a_named_instance,
         name_that_is_not_a_string_creates_no_events,
         string_names_reach_events_and_null_names_are_left_out,
         null_nil_and_undefined_names_are_left_out_of_identify_events,
@@ -277,7 +281,7 @@ send_await_events(Events, Options, Tag) ->
     IncludeReasons = maps:get(include_reasons, Options, false),
     Flush = maps:get(flush, Options, false),
     [ok = ldclient_event_server:add_event(Tag, E, #{include_reasons => IncludeReasons}) || E <- Events],
-    ok = if Flush -> ldclient_event_server:flush(Tag); true -> ok end,
+    ok = if Flush -> ldclient:flush(async, Tag); true -> ok end,
     receive_events().
 
 await_events() ->
@@ -1139,6 +1143,49 @@ empty_key_creates_no_events(_) ->
             <<"context">> := #{<<"key">> := <<"valid-key">>, <<"kind">> := <<"user">>}
         }
     ], _} = receive_events().
+
+%% The flush waits for the delivery, so the payload is in the mailbox when the
+%% call returns. Only a periodic flush between the two calls could send it
+%% instead.
+flush_sends_the_events_of_the_default_instance(_) ->
+    true = register(ldclient_test_events, self()),
+    ok = ldclient:identify(ldclient_context:new(<<"flush-default">>)),
+    %% Flush the default instance, and wait for the delivery.
+    ok = ldclient:flush(5000),
+    %% The payload was sent before the call returned.
+    receive
+        {EventsBin, _PayloadId} when is_binary(EventsBin) ->
+            [
+                #{
+                    <<"kind">> := <<"identify">>,
+                    <<"context">> := #{<<"key">> := <<"flush-default">>, <<"kind">> := <<"user">>}
+                }
+            ] = jsx:decode(EventsBin, [return_maps])
+    after 0 ->
+        ct:fail("The events were not sent before the call returned")
+    end.
+
+flush_sends_the_events_of_a_named_instance(_) ->
+    Tag = flush_named,
+    ok = ldclient_events_dispatcher_mock:add(Tag, ldclient_event_dispatch_test),
+    ok = ldclient:start_instance("", Tag, #{
+        stream => false,
+        polling_update_requestor => ldclient_update_requestor_test
+    }),
+    try
+        register_event_forwarding_process(),
+        ok = ldclient:identify(ldclient_context:new(<<"flush-named">>), Tag),
+        ok = ldclient:flush(async, Tag),
+        {ActualEvents, _} = receive_events(),
+        [
+            #{
+                <<"kind">> := <<"identify">>,
+                <<"context">> := #{<<"key">> := <<"flush-named">>, <<"kind">> := <<"user">>}
+            }
+        ] = ActualEvents
+    after
+        ldclient:stop_instance(Tag)
+    end.
 
 %% A context with a name that is not a string is not valid, and neither is a
 %% multi-context with such a name in one of its contexts. Evaluations and the
