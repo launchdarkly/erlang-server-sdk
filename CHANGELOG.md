@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.13.3](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.2...v3.13.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* Keep custom attributes from replacing a context's key or kind in analytics events ([#253](https://github.com/launchdarkly/erlang-server-sdk/issues/253)) ([c1a717f](https://github.com/launchdarkly/erlang-server-sdk/commit/c1a717fcd7c7533e4434b70e3fa8c5d93b86e960))
+
 ## [3.13.2](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.1...v3.13.2) (2026-12-10)
 
 
