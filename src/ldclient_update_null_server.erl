@@ -6,7 +6,7 @@
 
 -module(ldclient_update_null_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -32,7 +32,7 @@
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    ?LOG_INFO("Starting null update server for ~p", [Tag], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting null update server for ~p", [Tag]),
     gen_server:start_link(?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -66,7 +66,7 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, _State) ->
-    ?LOG_INFO("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating, reason: ~p; Pid none", [Reason]),
     ok.
 
 code_change(_OldVsn, State, _Extra) ->

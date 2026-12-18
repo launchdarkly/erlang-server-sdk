@@ -134,7 +134,7 @@ event_dispatch_httpc_error_does_not_log_sdk_key(Config) ->
     flush_messages(),
 
     % Try to send events to a non-responding endpoint
-    Result = ldclient_event_dispatch_httpc:send(State, <<"[]">>, uuid:get_v4(), "http://localhost:32002/events"),
+    Result = ldclient_event_dispatch_httpc:send(State, <<"[]">>, [], uuid:get_v4(), "http://localhost:32002/events"),
 
     % Should get an error
     {error, _, SafeReason} = Result,

@@ -9,7 +9,10 @@
 -behaviour(ldclient_event_dispatch).
 
 %% Behavior callbacks
--export([init/2, send/4]).
+-export([init/2, send/5]).
+
+%% Helpers for other test dispatchers
+-export([decode_body/2]).
 
 %%===================================================================
 %% Behavior callbacks
@@ -22,9 +25,11 @@ init(_Tag, SdkKey) ->
 %% @doc Send events to test event server process
 %%
 %% @end
--spec send(State :: any(), OutputEvents :: list(), PayloadId :: uuid:uuid(), Uri :: string())
+-spec send(State :: any(), Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string())
     -> ldclient_event_dispatch:send_result().
-send(State, OutputEvents, PayloadId, _Uri) ->
+send(State, Body, Headers, PayloadId, _Uri) ->
+    OutputEvents = decode_body(Body, Headers),
     #{sdk_key := SdkKey} = State,
     Result = case SdkKey of
         "sdk-key-events-fail" ->
@@ -44,3 +49,14 @@ send(State, OutputEvents, PayloadId, _Uri) ->
     end,
     ldclient_test_events ! {OutputEvents, PayloadId},
     Result.
+
+%% @doc Undo the encoding of a payload body, as the events service does, and
+%% return the JSON. The pipeline gives no headers for a plain JSON body. It
+%% gives only `Content-Encoding: gzip' for a compressed body. Other headers
+%% make the dispatcher crash, so that the test fails.
+%% @end
+-spec decode_body(Body :: binary(), Headers :: ldclient_event_dispatch:payload_headers()) -> binary().
+decode_body(Body, []) ->
+    Body;
+decode_body(Body, [{"Content-Encoding", "gzip"}]) ->
+    zlib:gunzip(Body).

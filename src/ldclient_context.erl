@@ -461,6 +461,9 @@ set_private_attributes(ContextKind, AttributeValues, Context) ->
 %% the specified attribute, then that value will be provided.
 %%
 %% If the attribute value does not exist, then the null atom will be returned.
+%%
+%% A name must be a binary. The SDK treats a `nil' or `undefined' name as no name, so the result for the name is
+%% the null atom.
 %% @end
 -spec get(
     ContextKind :: kind_value(),
@@ -518,12 +521,15 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %% 2.) Valid kind. Kind must exist, must be a binary, and must be composed of ASCII letters, numbers, as well as
 %%     '-', '.', and '_'. A map without a kind is not valid.
 %%
-%% 3.) All parts of a multi context meet #1 and #2.
+%% 3.) A name that is a binary, if the context has a name. The SDK treats a `null', `nil' or `undefined' name
+%%     as no name. Other values, such as other atoms, numbers, lists and maps, make the context invalid. A
+%%     charlist is a list.
 %%
-%% 4.) No reserved names in the attributes map of the context, or of each part of a multi context. The reserved
-%%     names are key, kind, anonymous, name, private_attributes and _meta, as binaries or as atoms. See
-%%     {@link attributes()}. Only the top level of the attributes map is checked, so a nested object can use
-%%     these names.
+%% 4.) No reserved names in the attributes map. The reserved names are key, kind, anonymous, name,
+%%     private_attributes and _meta, as binaries or as atoms. See {@link attributes()}. Only the top level of
+%%     the attributes map is checked, so a nested object can use these names.
+%%
+%% 5.) All parts of a multi context meet #1, #2, #3 and #4.
 %%
 %% Other aspects of the context may be invalid, and evaluation will proceed, but those invalid
 %% parts will not impact the evaluation. For example an attribute with an atom() key will not successfully targeted
@@ -540,9 +546,10 @@ is_valid(Context) ->
 %% @doc Verify a context, and describe why it is not valid.
 %%
 %% The rules are those of {@link is_valid/1}. For an invalid context, the result describes the first problem
-%% that the check finds. If the attributes maps use reserved names, then the description gives all of them for
-%% each kind. The description does not contain the key or the attribute values of the context, so the SDK can
-%% put it in a log. The term can be of any type. A term that is not a map is not valid.
+%% that the check finds. The check verifies the kind, the key and the name of each context, in that order.
+%% Then it verifies the attributes maps. If the attributes maps use reserved names, then the description gives
+%% all of them for each kind. The description does not contain the key, the name or the attribute values of the
+%% context, so the SDK can put it in a log. The term can be of any type. A term that is not a map is not valid.
 %% @private
 %% @end
 -spec validate(Context :: term()) -> ok | {error, Description :: binary()}.
@@ -556,7 +563,7 @@ validate(#{kind := <<"multi">>} = Context) ->
             Error
     end;
 validate(#{kind := Kind} = Context) ->
-    case validate_kind_and_key(Kind, Context) of
+    case validate_fields(Kind, Context) of
         ok -> validate_attribute_names(<<>>, [{Kind, Context}]);
         Error -> Error
     end;
@@ -637,7 +644,11 @@ get_from_common(#{components := [<<"key">>]} = _AttributeReference, Context) ->
 get_from_common(#{components := [<<"anonymous">>]} = _AttributeReference, Context) ->
     maps:get(anonymous, Context, false);
 get_from_common(#{components := [<<"name">>]} = _AttributeReference, Context) ->
-    maps:get(name, Context, null);
+    case maps:get(name, Context, null) of
+        %% A nil or an undefined name is the same as no name.
+        Name when Name =:= nil; Name =:= undefined -> null;
+        Name -> Name
+    end;
 get_from_common(#{components := Components} = _AttributeReference, #{attributes := Attributes} = _Context) ->
     get_by_components(Components, Attributes);
 get_from_common(_AttributeReference, _Context) -> null.
@@ -762,15 +773,21 @@ validate_parts([Kind | Kinds], Context) ->
 
 -spec validate_part(Kind :: term(), ContextPart :: term()) -> ok | {error, binary()}.
 validate_part(Kind, ContextPart) when is_map(ContextPart) ->
-    validate_kind_and_key(Kind, ContextPart);
+    validate_fields(Kind, ContextPart);
 validate_part(_Kind, _ContextPart) ->
     {error, <<"the context is not a map">>}.
 
--spec validate_kind_and_key(Kind :: term(), Context :: map()) -> ok | {error, binary()}.
-validate_kind_and_key(Kind, Context) ->
+%% Verify the kind, the key and the name of a context, in that order.
+-spec validate_fields(Kind :: term(), Context :: map()) -> ok | {error, binary()}.
+validate_fields(Kind, Context) ->
     case validate_kind(Kind) of
-        ok -> validate_key(Context);
-        Error -> Error
+        ok ->
+            case validate_key(Context) of
+                ok -> validate_name(Kind, Context);
+                KeyError -> KeyError
+            end;
+        KindError ->
+            KindError
     end.
 
 -spec validate_kind(Kind :: term()) -> ok | {error, binary()}.
@@ -790,8 +807,19 @@ validate_key(#{key := Key}) when is_binary(Key) -> ok;
 validate_key(#{key := _Key}) -> {error, <<"the context key is not a binary">>};
 validate_key(_Context) -> {error, <<"the context has no key">>}.
 
+%% The name is optional. If the context has a name, the name must be a binary. The SDK treats a null, nil or
+%% undefined name as no name and does not reject the context. JSON null decodes to null. The Elixir nil is the
+%% atom nil.
+%% The kind is valid at this point, so the description can contain it. It does not contain the name.
+-spec validate_name(Kind :: kind_value(), Context :: map()) -> ok | {error, binary()}.
+validate_name(_Kind, #{name := Name}) when is_binary(Name) -> ok;
+validate_name(_Kind, #{name := Name}) when Name =:= null; Name =:= nil; Name =:= undefined -> ok;
+validate_name(Kind, #{name := _Name}) -> {error, <<"the name of the \"", Kind/binary, "\" context is not a string">>};
+validate_name(_Kind, _Context) -> ok.
+
 %% Verify that the attributes maps of the contexts do not use reserved names. The description gives the
-%% reserved names for each kind. This check runs after the kinds are verified, so each kind is a valid binary.
+%% reserved names for each kind. This check runs after the kind, the key and the name of each context are
+%% verified, so each kind is a valid binary.
 -spec validate_attribute_names(Prefix :: binary(), Parts :: [{kind_value(), map()}]) -> ok | {error, binary()}.
 validate_attribute_names(Prefix, Parts) ->
     case [{Kind, Names} || {Kind, Part} <- Parts, Names <- [reserved_names(Part)], Names =/= []] of

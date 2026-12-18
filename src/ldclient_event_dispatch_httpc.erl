@@ -6,12 +6,12 @@
 
 -module(ldclient_event_dispatch_httpc).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(ldclient_event_dispatch).
 
 %% Behavior callbacks
--export([init/2, send/4, stop/1]).
+-export([init/2, send/5, stop/1]).
 
 -type state() :: #{
     headers => list(),
@@ -59,17 +59,22 @@ stop(Tag) ->
 
 %% @doc Send events to LaunchDarkly event server
 %%
+%% The request has the body and the payload headers that the event pipeline
+%% gives, without changes. The payload headers come after the other headers.
+%% httpc sends the last value of a header such as `Content-Encoding', so a
+%% custom header with the same name cannot replace a payload header.
 %% @end
--spec send(State :: state(), JsonEvents :: binary(), PayloadId :: uuid:uuid(), Uri :: string()) ->
+-spec send(State :: state(), Body :: binary(), PayloadHeaders :: ldclient_event_dispatch:payload_headers(),
+           PayloadId :: uuid:uuid(), Uri :: string()) ->
     ldclient_event_dispatch:send_result().
-send(State, JsonEvents, PayloadId, Uri) ->
+send(State, Body, PayloadHeaders, PayloadId, Uri) ->
     #{headers := BaseHeaders, http_options := HttpOptions} = State,
     Headers = [
         {"X-LaunchDarkly-Payload-ID", uuid:uuid_to_string(PayloadId)} |
-        BaseHeaders
+        BaseHeaders ++ PayloadHeaders
     ],
     Profile = maps:get(profile, State, default),
-    Request = httpc:request(post, {Uri, Headers, "application/json", JsonEvents}, HttpOptions, [], Profile),
+    Request = httpc:request(post, {Uri, Headers, "application/json", Body}, HttpOptions, [], Profile),
     process_request(Request).
 
 %%===================================================================
@@ -117,9 +122,9 @@ inherited_options(Tag) ->
         {ok, Options} ->
             [Opt || {Key, Value} = Opt <- Options, lists:member(Key, ?INHERITED_PROFILE_OPTIONS), is_set(Key, Value)];
         {error, Reason} ->
-            ?LOG_WARNING(
+            ?LD_LOG_WARNING(
                 "Could not read the options of the default httpc profile (~p); event delivery for ~p inherits none of them",
-                [Reason, Tag], #{domain => [ldclient]}),
+                [Reason, Tag]),
             []
     end.
 

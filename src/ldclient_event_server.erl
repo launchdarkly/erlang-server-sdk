@@ -5,7 +5,7 @@
 %%-------------------------------------------------------------------
 -module(ldclient_event_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -113,10 +113,10 @@
 %% Admission is decided from a shared counter published by the event server,
 %% the number of casts still queued in its mailbox. Every kind of event is shed
 %% once the queued casts reach the inbox bound (`events_capacity'), i.e. the
-%% event server is already a full buffer behind; this bounds its mailbox, as
-%% the input queue of the other SDKs does. Below that bound every event reaches
-%% the event server, so every evaluation is counted in the summary even while
-%% full-fidelity events are dropped at `events_capacity'.
+%% event server is already a full buffer behind; this bounds its mailbox.
+%% Below that bound every event reaches the event server, so every evaluation
+%% is counted in the summary even while full-fidelity events are dropped at
+%% `events_capacity'.
 %%
 %% A shed event is counted in the shared counters and reported by the event
 %% server with the next flush, as `[ldclient, events, shed]', so that nothing
@@ -166,7 +166,7 @@ flush(Tag) when is_atom(Tag) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
     ServerName = get_local_reg_name(Tag),
-    ?LOG_INFO("Starting event storage server for ~p with name ~p", [Tag, ServerName], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting event storage server for ~p with name ~p", [Tag, ServerName]),
     gen_server:start_link({local, ServerName}, ?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -321,7 +321,7 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, #{timer_ref := TimerRef, housekeeping_timer_ref := HousekeepingTimerRef, buffer := Buffer, tag := Tag} = State) ->
-    ?LOG_INFO("Terminating event service, reason: ~p", [Reason], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating event service, reason: ~p", [Reason]),
     _ = erlang:cancel_timer(TimerRef),
     _ = erlang:cancel_timer(HousekeepingTimerRef),
     _ = ldclient_event_buffer:delete(Buffer),
@@ -530,8 +530,8 @@ get_local_reg_name(Tag) ->
 
 %% @doc Decide whether an incoming event may be cast to the event server, using
 %% the counter of casts still queued in its mailbox. Every kind of event is
-%% shed once the queued casts reach the inbox bound (`events_capacity', a
-%% bounded input queue as in the reference SDKs).
+%% shed once the queued casts reach the inbox bound (`events_capacity'), so the
+%% mailbox acts as a bounded input queue.
 %%
 %% The persistent_term entry outlives an abnormal exit of the server with its
 %% gate closed (see `terminate/2'), and the next incarnation reuses it (see
@@ -658,11 +658,10 @@ erase_counters(#{tag := Tag}) ->
 %% A flush with nothing to send is a no-op. Otherwise, if a reporter worker is
 %% idle a flush window is opened over everything buffered now; if every worker
 %% is still busy with a previous request the flush is deferred and runs as soon
-%% as a worker is free (one deferred flush at a time, like the single waiting
-%% payload in the Go and Java SDKs). Meanwhile the events stay in the buffer and
-%% the summary keeps accumulating; nothing is lost here, and the buffer's
-%% capacity bound applies as always. Exited workers are replaced before the pool
-%% is judged busy.
+%% as a worker is free (one deferred flush at a time). Meanwhile the events
+%% stay in the buffer and the summary keeps accumulating; nothing is lost here,
+%% and the buffer's capacity bound applies as always. Exited workers are
+%% replaced before the pool is judged busy.
 %%
 %% The periodic timer is re-armed when it fired (`timer') and when an explicit
 %% flush actually starts a window; a deferred or skipped explicit flush leaves
@@ -756,18 +755,18 @@ report_capacity_drops(0, _State) ->
     ok;
 report_capacity_drops(Count, #{tag := Tag, capacity := Capacity}) ->
     telemetry:execute([ldclient, events, dropped], #{count => Count}, #{tag => Tag, reason => capacity}),
-    ?LOG_WARNING(
+    ?LD_LOG_WARNING(
         "Exceeded event queue capacity (~b) for ~p: dropped ~b events since the last flush. Increase events_capacity to avoid dropping events.",
-        [Capacity, Tag, Count], #{domain => [ldclient]}).
+        [Capacity, Tag, Count]).
 
 -spec report_shed(non_neg_integer(), state()) -> ok.
 report_shed(0, _State) ->
     ok;
 report_shed(Count, #{tag := Tag, inbox_capacity := InboxCapacity}) ->
     telemetry:execute([ldclient, events, shed], #{count => Count}, #{tag => Tag}),
-    ?LOG_WARNING(
+    ?LD_LOG_WARNING(
         "Events for ~p are being produced faster than the event server can process them: ~b events were discarded before reaching it since the last flush (its queue was full at ~b events, or it was starting or restarting), and the evaluations among them are missing from the summary.",
-        [Tag, Count, InboxCapacity], #{domain => [ldclient]}).
+        [Tag, Count, InboxCapacity]).
 
 %% @doc Continue dispatching if a flush window is open or a batch is waiting to
 %% be re-dispatched after its worker exited.
@@ -826,13 +825,13 @@ dispatch(Worker, Batch, Summary, Attempt, PayloadId, #{busy_workers := Busy} = S
 
 -spec requeue_lost_batch({ok, in_flight()} | error, term(), state()) -> state().
 requeue_lost_batch({ok, {Batch, Summary, 0, PayloadId}}, Reason, #{retry_batches := Retry, tag := Tag} = State) ->
-    ?LOG_WARNING("Event worker for ~p exited (~p) while sending a batch of ~b events; re-dispatching it once",
-        [Tag, Reason, length(Batch)], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Event worker for ~p exited (~p) while sending a batch of ~b events; re-dispatching it once",
+        [Tag, Reason, length(Batch)]),
     State#{retry_batches := Retry ++ [{Batch, Summary, PayloadId}]};
 requeue_lost_batch({ok, {Batch, _Summary, _Attempt, _PayloadId}}, Reason, #{tag := Tag} = State) ->
     telemetry:execute([ldclient, events, send_error], #{count => 1}, #{tag => Tag, type => worker_exit}),
-    ?LOG_ERROR("Event worker for ~p exited (~p) during the last attempt to send a batch of ~b events; dropping it",
-        [Tag, Reason, length(Batch)], #{domain => [ldclient]}),
+    ?LD_LOG_ERROR("Event worker for ~p exited (~p) during the last attempt to send a batch of ~b events; dropping it",
+        [Tag, Reason, length(Batch)]),
     State;
 requeue_lost_batch(error, _Reason, State) ->
     State.
@@ -887,11 +886,11 @@ start_worker(#{tag := Tag, idle_workers := Idle, worker_monitors := Monitors} = 
             Ref = erlang:monitor(process, Pid),
             State#{idle_workers := [Pid|Idle], worker_monitors := Monitors#{Ref => Pid}};
         {error, Reason} ->
-            ?LOG_ERROR("Could not start event worker for ~p: ~p", [Tag, Reason], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Could not start event worker for ~p: ~p", [Tag, Reason]),
             State
     catch
         exit:Reason ->
-            ?LOG_ERROR("Could not start event worker for ~p: ~p", [Tag, Reason], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Could not start event worker for ~p: ~p", [Tag, Reason]),
             State
     end.
 

@@ -6,7 +6,7 @@
 
 -module(ldclient_update_stream_server).
 
--include_lib("kernel/include/logger.hrl").
+-include("ldclient_logger.hrl").
 
 -behaviour(gen_server).
 
@@ -43,7 +43,7 @@
 -define(STREAM_CLOSING_TIMEOUT_MS, 100).
 
 %% Close and reconnect the stream when no bytes (heartbeats included) arrive for this
-%% long. Five minutes, as in the Java and Go SDKs; the stream heartbeats at least every three.
+%% long. Five minutes; the stream heartbeats at least every three minutes.
 -define(STREAM_READ_TIMEOUT_MS, 300000).
 
 %%===================================================================
@@ -56,7 +56,7 @@
 -spec start_link(Tag :: atom()) ->
     {ok, Pid :: pid()} | ignore | {error, Reason :: term()}.
 start_link(Tag) ->
-    ?LOG_INFO("Starting streaming update server for ~p", [Tag], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting streaming update server for ~p", [Tag]),
     gen_server:start_link(?MODULE, [Tag], []).
 
 -spec init(Args :: term()) ->
@@ -102,7 +102,7 @@ handle_cast(_Request, State) ->
     {noreply, State}.
 
 handle_info({listen}, #{stream_uri := Uri} = State) ->
-    ?LOG_INFO("Starting streaming connection to URL: ~p", [Uri], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Starting streaming connection to URL: ~p", [Uri]),
     NewState = do_listen(State),
     {noreply, NewState};
 handle_info({'DOWN', _Mref, process, ShotgunPid, Reason}, #{conn := ShotgunPid, backoff := Backoff} = State) ->
@@ -110,10 +110,10 @@ handle_info({'DOWN', _Mref, process, ShotgunPid, Reason}, #{conn := ShotgunPid, 
     _ = ldclient_backoff:fire(NewBackoff),
     % Reason from DOWN message could contain connection details with headers/SDK keys
     SafeReason = ldclient_key_redaction:format_shotgun_error(Reason),
-    ?LOG_WARNING("Got DOWN message from shotgun pid with reason: ~s, will retry in ~p ms", [SafeReason, maps:get(current, NewBackoff)], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Got DOWN message from shotgun pid with reason: ~s, will retry in ~p ms", [SafeReason, maps:get(current, NewBackoff)]),
     {noreply, State#{conn := undefined, backoff := NewBackoff}};
 handle_info({timeout, _TimerRef, listen}, State) ->
-    ?LOG_INFO("Reconnecting streaming connection...", #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Reconnecting streaming connection...", []),
     NewState = do_listen(State),
     {noreply, NewState};
 handle_info(_Info, State) ->
@@ -122,10 +122,10 @@ handle_info(_Info, State) ->
 -spec terminate(Reason :: (normal | shutdown | {shutdown, term()} | term()),
     State :: state()) -> term().
 terminate(Reason, #{conn := undefined} = _State) ->
-    ?LOG_INFO("Terminating, reason: ~p; Pid none", [Reason], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating, reason: ~p; Pid none", [Reason]),
     ok;
 terminate(Reason, #{conn := ShotgunPid} = _State) ->
-    ?LOG_INFO("Terminating streaming connection, reason: ~p; Pid ~p", [Reason, ShotgunPid], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Terminating streaming connection, reason: ~p; Pid ~p", [Reason, ShotgunPid]),
     ok = shotgun:close(ShotgunPid).
 
 code_change(_OldVsn, State, _Extra) ->
@@ -153,7 +153,7 @@ do_listen(#{
         {error, permanent, Reason} ->
             % Reason here is already safe: either a sanitized string from format_shotgun_error
             % or an integer status code from the do_listen/6 method.
-            ?LOG_ERROR("Stream encountered permanent error ~p, giving up", [Reason], #{domain => [ldclient]}),
+            ?LD_LOG_ERROR("Stream encountered permanent error ~p, giving up", [Reason]),
             State;
         {ok, Pid} ->
             NewBackoff = ldclient_backoff:succeed(Backoff),
@@ -171,7 +171,7 @@ do_listen(#{
 -spec do_listen_fail_backoff(ldclient_backoff:backoff(), atom(), term()) -> ldclient_backoff:backoff().
 do_listen_fail_backoff(Backoff, Code, Reason) ->
     NewBackoff = ldclient_backoff:fail(Backoff),
-    ?LOG_WARNING("Error establishing streaming connection (~p): ~p, will retry in ~p ms", [Code, Reason, maps:get(current, NewBackoff)], #{domain => [ldclient]}),
+    ?LD_LOG_WARNING("Error establishing streaming connection (~p): ~p, will retry in ~p ms", [Code, Reason, maps:get(current, NewBackoff)]),
     _ = ldclient_backoff:fire(NewBackoff),
     NewBackoff.
 
@@ -198,12 +198,12 @@ do_listen(Uri, FeatureStore, Tag, GunOpts, Headers, ReadTimeoutMs) ->
                     catch Code:_Reason ->
                         % Exception when processing event - don't log exception details
                         % as they could theoretically contain sensitive data
-                        ?LOG_WARNING("Invalid SSE event error (~p)", [Code], #{domain => [ldclient]}),
+                        ?LD_LOG_WARNING("Invalid SSE event error (~p)", [Code]),
                         shotgun:close(Pid)
                     end;
                 (fin, _Ref, _Bin) ->
                     % Connection ended, close monitored shotgun client pid, so we can reconnect
-                    ?LOG_WARNING("Streaming connection ended", #{domain => [ldclient]}),
+                    ?LD_LOG_WARNING("Streaming connection ended", []),
                     shotgun:close(Pid)
                 end,
             % On a read timeout shotgun exits with {shutdown, read_timeout}; the DOWN handler reconnects
@@ -272,13 +272,13 @@ decode_data(_, Data) -> jsx:decode(Data, [return_maps]).
 -spec process_items(EventOperation :: ldclient_storage_engine:event_operation(), Data :: map(), FeatureStore :: atom(), Tag :: atom()) -> ok.
 process_items(put, Data, ldclient_storage_redis, Tag) ->
     [Flags, Segments] = get_put_items(Data),
-    ?LOG_INFO("Received stream event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Received stream event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)]),
     ok = ldclient_storage_redis:upsert_clean(Tag, features, Flags),
     ok = ldclient_storage_redis:upsert_clean(Tag, segments, Segments),
     ok = ldclient_storage_redis:set_init(Tag);
 process_items(put, Data, FeatureStore, Tag) ->
     [Flags, Segments] = get_put_items(Data),
-    ?LOG_INFO("Received event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)], #{domain => [ldclient]}),
+    ?LD_LOG_INFO("Received event with ~p flags and ~p segments", [maps:size(Flags), maps:size(Segments)]),
     ParsedFlags = maps:map(
         fun(_K, V) -> ldclient_flag:new(V) end
         , Flags),
@@ -293,7 +293,7 @@ process_items(patch, Data, FeatureStore, Tag) ->
             ok = maybe_patch_item(FeatureStore, Tag, Bucket, Key, Item, ParseFunction);
         error ->
             #{<<"path">> := Path} = Data,
-            ?LOG_WARNING("Unrecognized patch path ~p", [Path], #{domain => [ldclient]}),
+            ?LD_LOG_WARNING("Unrecognized patch path ~p", [Path]),
             ok
     end;
 process_items(delete, Data, FeatureStore, Tag) ->
@@ -322,7 +322,7 @@ delete_items(#{<<"version">> := Version}, _FeatureStore, _Tag) when not is_integ
     %% The stream handler restarts the stream when the event fails.
     error(delete_version_not_integer);
 delete_items(_Path, _FeatureStore, _Tag) ->
-    ?LOG_ERROR("Invalid delete path", #{domain => [ldclient]}).
+    ?LD_LOG_ERROR("Invalid delete path", []).
 
 -spec maybe_patch_item(atom(), atom(), atom(), binary(), map(), fun()) -> ok.
 maybe_patch_item(ldclient_storage_redis, Tag, Bucket, Key, Item, _ParseFunction) ->

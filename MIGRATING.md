@@ -35,11 +35,11 @@ If you upgrade from Erlang/OTP 24 and use `tls_basic_options/0`, make sure that 
 
 ### Understanding changes to logging
 
-**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different.
+**Version 4.0 logs through the OTP `logger` module.** Version 3.x logged through `error_logger`. The messages are mostly the same, but what each log event contains, and the level of the SDK's informational messages, are different. The SDK's warnings and errors still appear by default. You can also give the SDK your own logger module.
 
 #### Why this is a major version
 
-The `error_logger` API is only for legacy code, and OTP plans to [remove it in a later release](https://www.erlang.org/doc/apps/kernel/logger_chapter#backwards-compatibility-with-error_logger). In 3.x, the SDK's log events carry almost no metadata, so you cannot reliably filter or route them ([#160](https://github.com/launchdarkly/erlang-server-sdk/issues/160)). In 4.0, every SDK log event names its domain and the module that logged it, so you can configure SDK logs like the logs of any other OTP application.
+The `error_logger` API is only for legacy code, and OTP plans to [remove it in a later release](https://www.erlang.org/doc/apps/kernel/logger_chapter#backwards-compatibility-with-error_logger). In 3.x, the SDK's log events carry almost no metadata, so you cannot reliably filter or route them ([#160](https://github.com/launchdarkly/erlang-server-sdk/issues/160)). In 4.0, every SDK log event names the module that logged it, so you can configure SDK logs like the logs of any other OTP application.
 
 The change can break an application that worked around the 3.x logging. An `error_logger` report handler no longer receives SDK log events. A `logger` filter that matches the `error_logger` report or metadata of a 3.x event no longer matches. The SDK's informational messages also move to a lower level, so they are hidden by default in Erlang. Because applications can depend on any of these behaviors, the change is in a major version.
 
@@ -56,15 +56,16 @@ In 3.x, a log event from the SDK is an `error_logger` report. Its metadata holds
             report_cb => ..., pid => ..., gl => ..., time => ...}}
 ```
 
-In 4.0, a log event from the SDK is a standard `logger` event. Its metadata also holds the `ldclient` domain and the location of the call:
+In 4.0, a log event from the SDK is a standard `logger` event. Its metadata also holds the location of the call. The SDK does not set a domain:
 
 ```erlang
 #{level => info,
   msg => {"Received event with ~p flags and ~p segments", [360, 0]},
-  meta => #{domain => [ldclient],
-            mfa => {ldclient_update_stream_server, process_items, 4},
+  meta => #{mfa => {ldclient_update_stream_server, process_items, 4},
             file => "...", line => ..., pid => ..., gl => ..., time => ...}}
 ```
+
+The OTP default handler prints an event only if the event has no domain, or one of the domains that OTP uses for its own events. Because SDK events have no domain, the default handler prints the SDK's warnings and errors, as in 3.x.
 
 #### Understanding changes to log levels
 
@@ -94,35 +95,152 @@ Logger.put_application_level(:ldclient, :info)
 
 The application level applies to every SDK log event. For example, to hide the SDK's warnings and show only its errors, set the level to `error`.
 
+#### Setting the level of one SDK module
+
+To set the level of one SDK module, use `logger:set_module_level/2`. A module level overrides the application level for that module. For example, flag evaluations log their warnings from the `ldclient_eval` module. To show only the errors of flag evaluations:
+
+```erlang
+ok = logger:set_module_level(ldclient_eval, error).
+```
+
+```elixir
+Logger.put_module_level(:ldclient_eval, :error)
+```
+
+#### Using your own logger module
+
+By default, the SDK logs each event with `logger:log/4`. To handle the SDK's log events in your own code, set the `logger` parameter of the `ldclient` application to a module that implements the `ldclient_logger` behaviour. The module exports `log/4`, which takes the same arguments as `logger:log/4`: the level, a format string, the list of format arguments, and the metadata. The metadata holds the location of the call in the SDK: `mfa`, `file` and `line`.
+
+This module adds the domain `[my_app, ldclient]` to each SDK event. With this domain, you can route the SDK's logs, as in [Filtering SDK logs](#filtering-sdk-logs):
+
+```erlang
+-module(my_ldclient_logger).
+-behaviour(ldclient_logger).
+-export([log/4]).
+
+log(Level, Format, Args, Metadata) ->
+    logger:log(Level, Format, Args, Metadata#{domain => [my_app, ldclient]}).
+```
+
+```elixir
+defmodule MyApp.LDClientLogger do
+  @behaviour :ldclient_logger
+
+  @impl true
+  def log(level, format, args, metadata) do
+    :logger.log(level, format, args, Map.put(metadata, :domain, [:my_app, :ldclient]))
+  end
+end
+```
+
+**In Erlang, this domain hides the SDK's warnings and errors from the default handler.** The OTP default handler prints only events with no domain or an OTP domain. To print the SDK's events in the default handler, add a domain filter to it:
+
+```erlang
+ok = logger:add_handler_filter(default, my_app,
+    {fun logger_filters:domain/2, {log, sub, [my_app]}}).
+```
+
+This filter passes events with the domain `[my_app]`, or a domain that starts with `my_app`, such as `[my_app, ldclient]`. The default handler of Elixir prints events with any domain, so it needs no filter.
+
+Set the module in `sys.config`:
+
+```erlang
+[{ldclient, [{logger, my_ldclient_logger}]}].
+```
+
+In Elixir, set it in `config/config.exs`:
+
+```elixir
+config :ldclient, logger: MyApp.LDClientLogger
+```
+
+You can also set it in code, at any time:
+
+```erlang
+ok = application:set_env(ldclient, logger, my_ldclient_logger).
+```
+
+```elixir
+Application.put_env(:ldclient, :logger, MyApp.LDClientLogger)
+```
+
+The SDK reads the setting for each event, so a change applies to the next event. If the module is not loaded, the SDK loads it. Before the SDK calls your module, it checks the log level of the SDK module that logs the event, as in [Showing the SDK's informational messages](#showing-the-sdks-informational-messages).
+
+The SDK calls your module in the process that logs the event. This is an SDK process, or a process of your application that calls the SDK, for example to evaluate a flag. Keep the function short, and do not call the SDK from it: an SDK call can log an event, and the SDK then calls your module again.
+
+If your module raises an exception, the SDK logs the event and an error about the exception with `logger:log/4`, and continues. If the value is not a module that exports `log/4`, the SDK logs with `logger:log/4`. When the `ldclient` application starts with such a value, the SDK logs a warning.
+
 #### Filtering SDK logs
 
-Every SDK log event has the domain `[ldclient]`. Use `logger_filters:domain/2` to select or drop SDK events in a handler.
+SDK log events have no domain. To route them, set a logger module that adds a domain, as in [Using your own logger module](#using-your-own-logger-module). Then use the OTP domain filter, `logger_filters:domain/2`, to select or drop the SDK's events in a handler. The examples in this section use the domain `[my_app, ldclient]`.
 
-To write the SDK's logs to their own file:
+To write the SDK's logs to their own file, add a handler that logs only the events with this domain:
 
 ```erlang
 ok = logger:add_handler(ldclient_log, logger_std_h, #{
     config => #{file => "log/ldclient.log"},
     filter_default => stop,
-    filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [ldclient]}}}]
+    filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [my_app, ldclient]}}}]
 }).
 ```
 
-To keep the SDK's logs out of the default handler:
-
-```erlang
-ok = logger:add_handler_filter(default, drop_ldclient,
-    {fun logger_filters:domain/2, {stop, sub, [ldclient]}}).
+```elixir
+:ok = :logger.add_handler(:ldclient_log, :logger_std_h, %{
+  config: %{file: ~c"log/ldclient.log"},
+  filter_default: :stop,
+  filters: [ldclient_only: {&:logger_filters.domain/2, {:log, :sub, [:my_app, :ldclient]}}]
+})
 ```
 
-In Elixir 1.15 and later, the default handler is also named `:default`. In earlier versions, it is named `Logger`:
+To keep the SDK's logs out of the default handler in Erlang, you do not need a filter. The OTP default handler does not print events with the domain `[my_app, ldclient]`. In Elixir, the default handler prints events with any domain, so add a filter that drops the SDK's events:
 
 ```elixir
 :ok = :logger.add_handler_filter(:default, :drop_ldclient,
-  {&:logger_filters.domain/2, {:stop, :sub, [:ldclient]}})
+  {&:logger_filters.domain/2, {:stop, :sub, [:my_app, :ldclient]}})
 ```
 
-A handler filter does not change the log level. To send the SDK's informational messages to a handler, also set the application level as shown above.
+To do both in `sys.config`, set the logger module in the `ldclient` application, and add the handler in the `logger` parameter of the `kernel` application. The default handler does not change:
+
+```erlang
+[{kernel,
+  [{logger,
+    [{handler, ldclient_log, logger_std_h,
+      #{config => #{file => "log/ldclient.log"},
+        filter_default => stop,
+        filters => [{ldclient_only, {fun logger_filters:domain/2, {log, sub, [my_app, ldclient]}}}]}}]}]},
+ {ldclient, [{logger, my_ldclient_logger}]}].
+```
+
+In Elixir, configure both in `config/config.exs`. A `filters` key on the default handler replaces the `remote_gl` filter that Elixir adds, so list it again. Put the handler for the file in the `logger` key of your application:
+
+```elixir
+config :ldclient, logger: MyApp.LDClientLogger
+
+config :logger, :default_handler,
+  filters: [
+    remote_gl: {&:logger_filters.remote_gl/2, :stop},
+    drop_ldclient: {&:logger_filters.domain/2, {:stop, :sub, [:my_app, :ldclient]}}
+  ]
+
+config :my_app, :logger, [
+  {:handler, :ldclient_log, :logger_std_h,
+   %{
+     config: %{file: ~c"log/ldclient.log"},
+     filter_default: :stop,
+     filters: [ldclient_only: {&:logger_filters.domain/2, {:log, :sub, [:my_app, :ldclient]}}]
+   }}
+]
+```
+
+Elixir adds the handlers in the `logger` key of your application when you call `Logger.add_handlers/1`. Call it in the `start/2` callback of your application, before you start an SDK instance:
+
+```elixir
+Logger.add_handlers(:my_app)
+```
+
+These filters select only the events that the SDK logs through your module. They do not select the crash reports and supervisor reports that OTP logs for SDK processes, or the logs of the SDK's dependencies. They also do not select the events that the SDK logs with `logger:log/4` when your module raises an exception.
+
+A handler filter does not change the log level. To send the SDK's informational messages to a handler, also set the application level, as in [Showing the SDK's informational messages](#showing-the-sdks-informational-messages).
 
 #### Replacing an `error_logger` report handler
 
@@ -237,7 +355,7 @@ end
 
 **Version 4.0 accepts only contexts.** Version 3.x also accepted users in the legacy user format: the maps of the `ldclient_user` module, and any other map that has no `kind`. Version 4.0 removes the `ldclient_user` module and `ldclient_context:new_from_user/1`. A map without a `kind` is not a valid context.
 
-The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x, unless its key is empty or its `attributes` map uses a reserved name. To learn more, read [Understanding contexts with an empty key](#understanding-contexts-with-an-empty-key) and [Understanding reserved attribute names](#understanding-reserved-attribute-names).
+The `user` context kind does not change. A context with `kind => <<"user">>` works as it did in 3.x, unless its key is empty, its `name` is not a string, or its `attributes` map uses a reserved name. To learn more, read [Understanding contexts with an empty key](#understanding-contexts-with-an-empty-key) and [Understanding reserved attribute names](#understanding-reserved-attribute-names).
 
 #### Why this is a major version
 
@@ -285,6 +403,26 @@ A multi-context is invalid if one of its contexts has an empty key. In 3.x, the 
 
 `ldclient_context:is_valid/1` replaces `ldclient_context:is_valid/2`. The second argument of `is_valid/2` chose whether an empty key was valid. In 4.0, an empty key always makes a context invalid.
 
+In 4.0, a context is also invalid if its `name` is not a string, and so is a multi-context with such a name in one of its contexts. In 3.x, the SDK accepted any value and sent it in analytics events. `ldclient_context:set/3,4` and `ldclient_context:new_from_map/1` still put any value in the `name` field, and the context is then invalid. The SDK handles such a context as it handles a map without a `kind`, and the warning says `the name of the "user" context is not a string`.
+
+A name must be a string. If a context has no name, do not set `name`. The SDK treats a `null`, `nil` or `undefined` name as no name instead of rejecting the context, but applications should leave the name out. In 3.x, analytics events sent a `nil` or `undefined` name as the string `"nil"` or `"undefined"`, and a rule such as `name` is not one of `"Sandy"` matched the context. In 4.0, events leave out a `null`, `nil` or `undefined` name, and that rule does not match.
+
+```erlang
+%% In 4.0, this context is invalid: "Sandy" is a list.
+ldclient_context:set(name, "Sandy", ldclient_context:new(<<"user-key-123abc">>)).
+
+%% Use a binary.
+ldclient_context:set(name, <<"Sandy">>, ldclient_context:new(<<"user-key-123abc">>)).
+```
+
+```elixir
+# In 4.0, this context is invalid: ~c"Sandy" is a charlist.
+:ldclient_context.set(:name, ~c"Sandy", :ldclient_context.new("user-key-123abc"))
+
+# Use a string. If there is no name, do not set it.
+:ldclient_context.set(:name, "Sandy", :ldclient_context.new("user-key-123abc"))
+```
+
 #### Understanding reserved attribute names
 
 In 4.0, a context is invalid if its `attributes` map uses the name of a context field: `key`, `kind`, `anonymous`, `name`, `private_attributes` or `_meta`, as a binary or as an atom. This applies to each context of a multi-context too. In 3.x, the SDK accepted these names, so the change can break an application that builds context maps by hand.
@@ -296,6 +434,8 @@ The SDK handles such a context as it handles a map without a `kind`. The warning
 ```
 Flag <<"flag-key-123abc">> evaluated with an invalid context (the attributes map of the "user" context uses reserved names: name); returning default value
 ```
+
+The SDK checks the `name` of each context before the `attributes` maps. If a context also has a `name` that is not a string, the warning describes the `name` instead.
 
 The SDK checks only the top level of the `attributes` map. A nested object can use these names. For example, `#{<<"address">> => #{<<"key">> => <<"address-key-123abc">>}}` is valid.
 
@@ -521,6 +661,44 @@ end
 | `ldclient_user:attribute()` | `ldclient_context:attribute_key()` |
 
 The `ldclient` functions now have the type `ldclient_context:context()` for the context argument. If you run Dialyzer, it can report a call that passes a map without a `kind`. It reports the call only when it can see that the map has no `kind`, for example a map that your code builds. It does not report a map that comes from external data.
+
+### Understanding changes to event compression
+
+**Version 4.0 compresses analytics event payloads with gzip by default.** Version 3.x sent them uncompressed. In 4.0, the SDK sends each payload with the `Content-Encoding: gzip` header. The events in the payload do not change.
+
+A compressed payload is much smaller than the JSON, so the SDK uses less network bandwidth to send events. The `size` measurement of the `[ldclient, events, flush]` telemetry event is still the size of the JSON before compression.
+
+#### Why this is a major version
+
+Relay Proxy versions before 8.9 cannot accept compressed events. If your application sends events through one of these versions, the events do not reach LaunchDarkly. These versions answer with success before they read the payload, so the SDK reports the events as delivered while they are lost. Because the new default can stop event delivery for some applications, the change is in a major version.
+
+#### Using the Relay Proxy
+
+If your application sends events through the Relay Proxy, turn off event compression. This is necessary for Relay Proxy versions before 8.9. Relay Proxy 8.9 and later accept compressed events, but they decompress each payload and compress it again. This uses CPU in your application and in the Relay Proxy, and saves little bandwidth on the network between them.
+
+#### Turning off event compression
+
+Set the `compress_events` option to `false` when you start the client:
+
+```erlang
+ldclient:start_instance("sdk-key", #{
+    events_uri => "https://relay.example.com",
+    compress_events => false
+}).
+```
+
+```elixir
+:ldclient.start_instance(~c"sdk-key", %{
+  events_uri: ~c"https://relay.example.com",
+  compress_events: false
+})
+```
+
+The option applies only to the instance that you start with it. For a named instance, pass the options to `ldclient:start_instance/3`.
+
+#### Removing the `events_dispatcher` option
+
+Version 4.0 removes the `events_dispatcher` option. The option was only for the tests of the SDK, and the documentation did not describe it. The SDK ignores the option and always sends events with its own HTTP client. If your application sets the option, remove it.
 
 ### Understanding the new telemetry events
 

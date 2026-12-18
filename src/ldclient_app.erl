@@ -17,6 +17,7 @@
 %%===================================================================
 
 start(_Type, _Args) ->
+    ok = ldclient_logger:check_setting(),
     ok = ldclient_config:init(),
     ldclient_sup:start_link().
 
