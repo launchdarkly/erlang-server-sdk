@@ -67,9 +67,8 @@
     events_inbox_capacity => pos_integer(),
     %% Internal, not a public option: number of queued (not yet processed)
     %% casts at which callers shed every event, including feature requests.
-    %% Bounds the event server mailbox. Tied to `events_capacity', as the input
-    %% queue of the other SDKs is; read from the options only so that tests
-    %% can set it.
+    %% Bounds the event server mailbox. Tied to `events_capacity'; read from
+    %% the options only so that tests can set it.
     events_request_timeout => pos_integer(),
     %% Internal, not a public option: milliseconds a reporter worker allows
     %% for a request to the events endpoint (upload and response) before
@@ -78,14 +77,14 @@
     events_flush_workers => pos_integer(),
     %% Internal, not a public option: number of reporter workers, i.e. the
     %% maximum number of concurrent requests to the events endpoint. Fixed at
-    %% 5, as in the other SDKs (at most 1024); read from the options only so
-    %% that tests can change the pool size. A flush that finds every worker
-    %% busy is deferred until one is free.
+    %% 5; read from the options only so that tests can change the pool size
+    %% (at most 1024). A flush that finds every worker busy is deferred until
+    %% one is free.
     events_batch_size => pos_integer(),
     %% Internal, not a public option: maximum number of events dispatched per
-    %% worker request. Tied to `events_capacity', so a flush is one request,
-    %% as in the other SDKs; read from the options only so that tests can
-    %% split a flush across workers.
+    %% worker request. Tied to `events_capacity', so a flush is one request;
+    %% read from the options only so that tests can split a flush across
+    %% workers.
     events_housekeeping_interval_ms => pos_integer(),
     %% Internal, not a public option: how often, in milliseconds, the event
     %% server clamps its queue counter to its mailbox length and retries worker
@@ -243,13 +242,12 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     HttpOptions = parse_http_options(maps:get(http_options, Options, undefined)),
     AppInfo = parse_application_info(maps:get(application, Options, ?APPLICATION_DEFAULT_OPTIONS)),
     RedisTls = maps:get(redis_tls, Options, ?DEFAULT_REDIS_TLS),
-    %% Per SCMP-server-connection-minutes-polling, each SDK instance gets a
-    %% stable v4 UUID that is sent as the X-LaunchDarkly-Instance-Id header on
-    %% every outbound request (polling, streaming, and events). It is
-    %% generated once here in parse_options/2, which is called exactly once
-    %% per ldclient_instance:start/3, and then stored in the per-instance
-    %% settings so ldclient_headers can pick it up alongside the other
-    %% default headers.
+    %% Each SDK instance gets a stable v4 UUID that is sent as the
+    %% X-LaunchDarkly-Instance-Id header on every outbound request (polling,
+    %% streaming, and events). It is generated once here in parse_options/2,
+    %% which is called exactly once per ldclient_instance:start/3, and then
+    %% stored in the per-instance settings so ldclient_headers can pick it up
+    %% alongside the other default headers.
     InstanceId = uuid:uuid_to_string(uuid:get_v4(), binary_standard),
     #{
         sdk_key => SdkKey,

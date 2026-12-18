@@ -698,7 +698,7 @@ flush_does_not_overshoot_window(_) ->
     [<<"g1">>, <<"g2">>, <<"g3">>] = GotKeys,
     ok = wait_for_no_event(<<"g4">>, 500).
 
-%% The default reporter pool matches the other server SDKs: 5 workers, fixed.
+%% The default reporter pool has a fixed size of 5 workers.
 default_pool_size(_) ->
     SupName = ldclient_event_worker_sup:get_sup_name(defaults),
     5 = length(supervisor:which_children(SupName)),

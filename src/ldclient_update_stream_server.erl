@@ -43,7 +43,7 @@
 -define(STREAM_CLOSING_TIMEOUT_MS, 100).
 
 %% Close and reconnect the stream when no bytes (heartbeats included) arrive for this
-%% long. Five minutes, as in the Java and Go SDKs; the stream heartbeats at least every three.
+%% long. Five minutes; the stream heartbeats at least every three minutes.
 -define(STREAM_READ_TIMEOUT_MS, 300000).
 
 %%===================================================================

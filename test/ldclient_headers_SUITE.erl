@@ -145,9 +145,9 @@ can_get_default_headers(_) ->
     application:stop(ldclient).
 
 instance_id_header_is_uuid_v4(_) ->
-    %% Every call to get_default_headers must produce an X-LaunchDarkly-Instance-Id header
-    %% containing a parseable v4 UUID. This is the spec contract for
-    %% SCMP-server-connection-minutes-polling section 1.1.
+    %% Every call to get_default_headers must return an
+    %% X-LaunchDarkly-Instance-Id header. This test checks that the header
+    %% value is a parseable v4 UUID.
     {ok, _} = application:ensure_all_started(ldclient),
     ldclient:start_instance("an-sdk-key", instance_id_v4, #{
         stream => false,
