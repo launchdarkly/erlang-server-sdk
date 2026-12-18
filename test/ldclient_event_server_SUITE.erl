@@ -989,7 +989,10 @@ gate_closes_on_crash_and_counters_are_erased_on_stop(_) ->
         Pid1 = whereis(ServerName),
         %% An event without a context crashes the handler.
         ok = gen_server:cast(ServerName, {add_event, #{type => identify}, Tag, #{}}),
-        _Pid2 = wait_new_pid(ServerName, Pid1, 300),
+        Pid2 = wait_new_pid(ServerName, Pid1, 300),
+        %% The new server registers its name before init/1 runs. It handles a
+        %% system message only after init/1 returns, and init/1 opens the gate.
+        _ = sys:get_state(Pid2),
         %% The crashed incarnation left its counters published with the gate
         %% closed, so callers shed meanwhile; the new incarnation reuses them
         %% and reopens the gate once it has a worker.
