@@ -257,7 +257,7 @@ If your application captures SDK logs with `error_logger:add_report_handler/1,2`
 | An instance with this tag exists, but it is restarting. | Raises `{case_clause, {error, already_present}}` | `{error, already_started, restarting}` |
 | The instance cannot start. | Raises `{case_clause, {error, Reason}}` | `{error, start_failed, Reason}` |
 
-An instance is restarting when its supervisor stopped and the SDK has not started it again yet, for example because an attempt to start it failed. When 4.0 returns `{error, start_failed, Reason}`, no part of the instance stays running. You can call `start_instance` again after you correct the cause.
+An instance is restarting when its supervisor stopped and the SDK has not started it again yet, for example because an attempt to start it failed. During an attempt to start it again, the call returns the pid of the new supervisor. The SDK also returns `restarting` for a short time while another call starts or stops the instance. When 4.0 returns `{error, start_failed, Reason}`, no part of the instance stays running. You can call `start_instance` again after you correct the cause.
 
 #### Why this is a major version
 
@@ -348,6 +348,56 @@ case :ldclient.start_instance(sdk_key, tag, options) do
   :ok -> :ok
   {:error, :already_started, _pid_or_restarting} -> :ok
   {:error, :start_failed, reason} -> {:error, reason}
+end
+```
+
+### Understanding changes to starting a running instance
+
+**In 4.0, a `start_instance` call for a tag that is already in use does not change the instance with that tag.** The call returns an `already_started` error at once, and the instance keeps the options that it started with.
+
+In 3.x, a call for a running tag returned the same error, but first it replaced the settings of the running instance with the new options. The instance then used a mix of its old and new options. Evaluations used the new `feature_store` option immediately, and `ldclient:is_offline/1` and `ldclient:initialized/1` used the new `offline` option. Each SDK process of the instance used the new options, such as the SDK key, after it restarted. A call for a tag whose instance was restarting also replaced the settings, and then it raised a `case_clause` error.
+
+In 4.0, a tag that another call starts or stops is in use too. A start for that tag does not wait for the other call:
+
+- A start during a start of the same tag returns `{error, already_started, Pid}` or `{error, already_started, restarting}`. If the first start fails, the tag is free again, and you can start it.
+- A start during a stop of the same tag returns the same errors. When the stop returns, the tag is free.
+- A stop during a start of the same tag waits for the start, and then stops the instance. If the stop comes before the start adds the supervisor of the instance, the stop returns `{error, not_found, Tag}`, and the instance starts.
+
+The SDK runs each start and stop in a new process. If the process that calls `start_instance` or `stop_instance` exits before the call returns, the start or stop still completes. After a start, the instance runs, and you can stop it. After a stop, the tag is free.
+
+When the ldclient application is not running, a start exits with `{noproc, {ldclient_config, {register, Tag}}}`. The reason names the tag, and not the options. In 3.x, a start raised `{badmatch, undefined}` when the application was not loaded, or a `noproc` error for an internal SDK process.
+
+#### Changing the options of a running instance
+
+If your application calls `start_instance` again to change the options of a running instance, stop the instance first. Then start it with the new options:
+
+```erlang
+ok = ldclient:stop_instance(Tag),
+ok = ldclient:start_instance(SdkKey, Tag, NewOptions).
+```
+
+```elixir
+:ok = :ldclient.stop_instance(tag)
+:ok = :ldclient.start_instance(sdk_key, tag, new_options)
+```
+
+Between the two calls, no instance has the tag. During that time, evaluations for the tag return the default value, and `ldclient:is_offline/1` and `ldclient:initialized/1` raise an error.
+
+#### Stopping a tag that has no instance
+
+In 4.0, `stop_instance` for a tag without an instance returns `{error, not_found, Tag}`. In 3.x, the call raised an error. If your code catches that error, match the tuple instead:
+
+```erlang
+case ldclient:stop_instance(Tag) of
+    ok -> ok;
+    {error, not_found, Tag} -> ok
+end.
+```
+
+```elixir
+case :ldclient.stop_instance(tag) do
+  :ok -> :ok
+  {:error, :not_found, ^tag} -> :ok
 end
 ```
 
