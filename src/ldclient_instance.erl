@@ -71,38 +71,10 @@ start(Tag, SdkKey, Options) ->
     % Parse options into settings
     Settings = ldclient_config:parse_options(SdkKey, Options),
     ok = ldclient_config:register(Tag, Settings),
-    % Start instance supervisor
-    SupName = get_ref_from_tag(instance, Tag),
-    UpdateSupName = get_ref_from_tag(instance_stream, Tag),
-    UpdateWorkerModule = get_update_processor(Settings),
-    EventsSupName = get_ref_from_tag(instance_events, Tag),
-    case
-        supervisor:start_child(
-            ldclient_sup,
-            ldclient_instance_sup:child_spec(SupName, [
-                SupName, UpdateSupName, UpdateWorkerModule, EventsSupName, Tag
-            ])
-        )
-    of
-        {ok, _} ->
-            % Start storage backend
-            true = ldclient_update_processor_state:create_storage_initialized_state(Tag, false),
-            FeatureStore = maps:get(feature_store, Settings),
-            ok = FeatureStore:init(SupName, Tag, []),
-            % Start stream client
-            true = ldclient_update_processor_state:create_initialized_state(Tag, false),
-            start_updater(UpdateSupName, UpdateWorkerModule, Tag);
-        {error, {already_started, Pid}} ->
-            {error, already_started, Pid};
-        {error, already_present} ->
-            %% The instance exists but its supervisor is between restart
-            %% attempts; it keeps its settings.
-            {error, already_started, restarting};
-        {error, Reason} ->
-            %% Nothing of the instance exists once its supervisor failed to
-            %% start, except the settings registered above.
-            ok = ldclient_config:unregister(Tag),
-            {error, start_failed, Reason}
+    % The instance supervisor starts all parts of the instance.
+    case start_testdata_server(Settings) of
+        ok -> start_child(Tag, Settings);
+        {error, Reason} -> start_failed(Tag, Settings, Reason)
     end.
 
 %% @doc Stop a client instance
@@ -110,20 +82,12 @@ start(Tag, SdkKey, Options) ->
 %% @end
 -spec stop(Tag :: atom()) -> ok.
 stop(Tag) when is_atom(Tag) ->
-    % TODO only stop stream instance if it's running
-    % Terminate stream
-    StreamSupName = get_ref_from_tag(instance_stream, Tag),
-    ok = ldclient_updater:stop(StreamSupName),
-    % Terminate storage
     FeatureStore = ldclient_config:get_value(Tag, feature_store),
-    ok = FeatureStore:terminate(Tag),
-    % Terminate instance supervisors
-    SupName = get_ref_from_tag(instance, Tag),
+    % The instance supervisor stops all parts of the instance.
+    SupName = ldclient_instance_sup:name(Tag),
     ok = supervisor:terminate_child(ldclient_sup, SupName),
     ok = supervisor:delete_child(ldclient_sup, SupName),
-    ldclient_update_processor_state:delete_initialized_state(Tag),
-    ldclient_update_processor_state:delete_storage_initialized_state(Tag),
-    ldclient_update_processor_state:delete_warning_states(Tag),
+    true = ldclient_update_processor_state:delete_states(Tag, FeatureStore),
     ldclient_config:unregister(Tag).
 
 %% @doc Stop all client instances
@@ -152,51 +116,41 @@ feature_store_initialized(Tag) ->
 %% Internal functions
 %%===================================================================
 
-%% @doc Get a supervisor registration name for a given tag
-%% @private
-%%
-%% @end
--spec get_ref_from_tag(atom(), Tag :: atom()) -> atom().
-get_ref_from_tag(instance, Tag) when is_atom(Tag) ->
-    list_to_atom("ldclient_instance_" ++ atom_to_list(Tag));
-get_ref_from_tag(instance_stream, Tag) when is_atom(Tag) ->
-    list_to_atom("ldclient_instance_stream_" ++ atom_to_list(Tag));
-get_ref_from_tag(instance_events, Tag) when is_atom(Tag) ->
-    list_to_atom("ldclient_instance_events_" ++ atom_to_list(Tag)).
+-spec start_child(Tag :: atom(), Settings :: map()) ->
+    ok | {error, already_started | start_failed, term()}.
+start_child(Tag, Settings) ->
+    case supervisor:start_child(ldclient_sup, ldclient_instance_sup:child_spec(Tag)) of
+        {ok, _} ->
+            ok;
+        {error, {already_started, Pid}} ->
+            {error, already_started, Pid};
+        {error, already_present} ->
+            %% The instance exists but its supervisor is between restart
+            %% attempts; it keeps its settings.
+            {error, already_started, restarting};
+        {error, Reason} ->
+            start_failed(Tag, Settings, Reason)
+    end.
 
-%% @doc Initialize update processor client and start listening
-%% @private
-%%
-%% @end
--spec start_updater(atom(), atom(), atom()) ->
-    ok.
-start_updater(UpdateSupName, UpdateWorkerModule, Tag) ->
-    {ok, _Pid} = ldclient_updater:start(UpdateSupName, UpdateWorkerModule, Tag),
-    ok.
+%% Nothing of the instance exists once its supervisor failed to start,
+%% except the settings registered above and the states.
+-spec start_failed(Tag :: atom(), Settings :: map(), Reason :: term()) -> {error, start_failed, term()}.
+start_failed(Tag, #{feature_store := FeatureStore}, Reason) ->
+    true = ldclient_update_processor_state:delete_states(Tag, FeatureStore),
+    ok = ldclient_config:unregister(Tag),
+    {error, start_failed, Reason}.
 
-%% @doc Get update processor module name depending on settings
-%% @private
-%%
-%% @end
--spec get_update_processor(
-    Settings :: #{
-        stream := boolean(),
-        offline := boolean(),
-        use_ldd := boolean(),
-        file_datasource := boolean(),
-        datasource := atom(),
-        _ => _
-    }
-) -> atom().
-get_update_processor(#{offline := true}) ->
-    ldclient_update_null_server;
-get_update_processor(#{use_ldd := true}) ->
-    ldclient_update_null_server;
-get_update_processor(#{datasource := DataSource}) when DataSource /= undefined ->
-    list_to_atom("ldclient_update_" ++ atom_to_list(DataSource) ++ "_server");
-get_update_processor(#{file_datasource := true}) ->
-    ldclient_update_file_server;
-get_update_processor(#{stream := false}) ->
-    ldclient_update_poll_server;
-get_update_processor(#{stream := true}) ->
-    ldclient_update_stream_server.
+%% A testdata data source sends the flags of a test data server to the
+%% instance. The test data servers are children of ldclient_sup, and one
+%% server can serve many instances. The update processor of the instance
+%% cannot start the server, because it starts inside a call to ldclient_sup.
+%% So the start adds the server first.
+-spec start_testdata_server(Settings :: map()) -> ok | {error, term()}.
+start_testdata_server(#{datasource := testdata, testdata_tag := TestDataTag}) ->
+    case supervisor:start_child(ldclient_sup, ldclient_testdata:child_spec(TestDataTag, [])) of
+        {ok, _} -> ok;
+        {error, {already_started, _}} -> ok;
+        {error, _} = Error -> Error
+    end;
+start_testdata_server(_Settings) ->
+    ok.

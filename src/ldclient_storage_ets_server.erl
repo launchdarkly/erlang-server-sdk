@@ -42,7 +42,11 @@ start_link(WorkerRegName, Tag) ->
 
 init([Tag]) ->
     true = ldclient_update_processor_state:set_storage_initialized_state(Tag, true),
-    {ok, #{tids => #{}, tag => Tag}}.
+    %% The store has the features and segments buckets as soon as it starts.
+    %% A restarted server starts with empty buckets.
+    {ok, Tids} = create_bucket(false, features, #{}),
+    {ok, AllTids} = create_bucket(false, segments, Tids),
+    {ok, #{tids => AllTids, tag => Tag}}.
 
 %%===================================================================
 %% API

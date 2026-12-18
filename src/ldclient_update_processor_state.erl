@@ -18,6 +18,8 @@
 -export([get_storage_initialized_state/1]).
 -export([mark_warning_logged/2]).
 -export([delete_warning_states/1]).
+-export([reset_states/1]).
+-export([delete_states/2]).
 
 -define(UPDATE_TABLE, ldclient_update_processor_initialization).
 
@@ -107,6 +109,31 @@ mark_warning_logged(Tag, Warning) ->
 delete_warning_states(Tag) ->
     ets:match_delete(?UPDATE_TABLE, {{Tag, '_'}, '_'}).
 
+%% @doc Set the update processor and storage states of a tag to `false'
+%%
+%% The instance supervisor calls this function each time it starts. The
+%% store and the update processor of a restarted instance start again, so
+%% they have not initialized yet.
+%% @end
+-spec reset_states(Tag :: atom()) -> true.
+reset_states(Tag) ->
+    ets:insert(?UPDATE_TABLE, [{Tag, false}, {get_storage_name(Tag), false}]).
+
+%% @doc Delete all states of a tag
+%%
+%% The caller gives the feature store of the tag, so the settings of the tag
+%% do not have to exist.
+%% @end
+-spec delete_states(Tag :: atom(), FeatureStore :: atom()) -> true.
+delete_states(Tag, FeatureStore) ->
+    true = ets:delete(?UPDATE_TABLE, Tag),
+    true = ets:delete(?UPDATE_TABLE, get_storage_name(Tag, FeatureStore)),
+    delete_warning_states(Tag).
+
 -spec get_storage_name(Tag :: atom()) -> atom().
 get_storage_name(Tag) ->
-	list_to_atom(atom_to_list(Tag) ++ atom_to_list(ldclient_config:get_value(Tag, feature_store))).
+    get_storage_name(Tag, ldclient_config:get_value(Tag, feature_store)).
+
+-spec get_storage_name(Tag :: atom(), FeatureStore :: atom()) -> atom().
+get_storage_name(Tag, FeatureStore) ->
+	list_to_atom(atom_to_list(Tag) ++ atom_to_list(FeatureStore)).
