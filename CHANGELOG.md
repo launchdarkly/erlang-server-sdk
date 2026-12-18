@@ -2,6 +2,30 @@
 
 All notable changes to the LaunchDarkly Erlang/Elixir SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [4.0.0-alpha.2](https://github.com/launchdarkly/erlang-server-sdk/compare/v4.0.0-alpha.1...v4.0.0-alpha.2) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* Prevent events from reporting attribute values as the context key, kind or name ([#252](https://github.com/launchdarkly/erlang-server-sdk/issues/252))
+* Treat a context whose name is not a string as invalid ([#255](https://github.com/launchdarkly/erlang-server-sdk/issues/255))
+* Compress analytics event payloads with gzip by default ([#244](https://github.com/launchdarkly/erlang-server-sdk/issues/244))
+* Remove support for the legacy user format ([#245](https://github.com/launchdarkly/erlang-server-sdk/issues/245))
+
+### Features
+
+* Compress analytics event payloads with gzip by default ([#244](https://github.com/launchdarkly/erlang-server-sdk/issues/244)) ([dbeaa1c](https://github.com/launchdarkly/erlang-server-sdk/commit/dbeaa1c3cc239e1304c427c69ab7d9a195137e6f))
+* Let applications set the logger module for SDK log events ([745960a](https://github.com/launchdarkly/erlang-server-sdk/commit/745960aa3cfd841c60b1ca76bf257dc8dbc19c0d))
+* Remove support for the legacy user format ([#245](https://github.com/launchdarkly/erlang-server-sdk/issues/245)) ([00d6f10](https://github.com/launchdarkly/erlang-server-sdk/commit/00d6f100479c4ce998cf2a14d6f6f259679c59a7))
+
+
+### Bug Fixes
+
+* Accept a context without a name in a multi-context type ([#252](https://github.com/launchdarkly/erlang-server-sdk/issues/252)) ([f272b65](https://github.com/launchdarkly/erlang-server-sdk/commit/f272b65d5b1fb9361322dd50e69353713d3ec49a))
+* Prevent events from reporting attribute values as the context key, kind or name ([#252](https://github.com/launchdarkly/erlang-server-sdk/issues/252)) ([f272b65](https://github.com/launchdarkly/erlang-server-sdk/commit/f272b65d5b1fb9361322dd50e69353713d3ec49a))
+* Show the SDK's warnings and errors in the OTP default handler ([#249](https://github.com/launchdarkly/erlang-server-sdk/issues/249)) ([745960a](https://github.com/launchdarkly/erlang-server-sdk/commit/745960aa3cfd841c60b1ca76bf257dc8dbc19c0d))
+* Treat a context whose name is not a string as invalid ([#255](https://github.com/launchdarkly/erlang-server-sdk/issues/255)) ([a0c7a0c](https://github.com/launchdarkly/erlang-server-sdk/commit/a0c7a0c505c0c966687a72b48ea28f1087f51dc2))
+
 ## [4.0.0-alpha.1](https://github.com/launchdarkly/erlang-server-sdk/compare/v3.13.1...v4.0.0-alpha.1) (2026-12-10)
 
 
