@@ -998,11 +998,11 @@ gate_closes_on_crash_and_counters_are_erased_on_stop(_) ->
         %% and reopens the gate once it has a worker.
         {Ref1, 100} = persistent_term:get(Key),
         true = counters:get(Ref1, 1) < 100,
-        %% Reservations leaked by callers that died between their add and their
-        %% cast are clamped back to the real mailbox length on the next tick.
+        %% A caller that dies between its add and its cast leaks a reservation.
+        %% The next housekeeping tick clamps the counter back to the real
+        %% mailbox length. The test waits for that tick.
         counters:add(Ref1, 1, 7),
-        timer:sleep(200),
-        true = counters:get(Ref1, 1) =< 1,
+        ok = wait_until(fun() -> counters:get(Ref1, 1) =< 1 end, 500),
         ok = ldclient_event_server:add_event(Tag, identify_event(<<"gate-user">>), #{}),
         wait_for_event_count(Tag, 1),
         ok = ldclient_event_server:flush(Tag),
