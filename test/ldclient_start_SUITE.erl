@@ -27,9 +27,11 @@ all() ->
         start_that_fails_in_the_instance_supervisor_leaves_a_free_tag,
         failed_store_terminate_completes_the_stop,
         killed_instance_supervisor_restarts_the_whole_instance,
-        instance_supervisor_restart_after_its_intensity_restarts_the_whole_instance,
+        instance_at_its_restart_limit_stays_down_until_a_stop,
+        stop_all_stops_an_instance_at_its_restart_limit,
         failing_update_processor_stops_without_a_restart_of_the_instance,
-        store_name_of_another_instance_fails_the_start_at_once
+        store_name_of_another_instance_fails_the_start_at_once,
+        application_stop_removes_the_settings_and_the_states
     ].
 
 init_per_suite(Config) ->
@@ -528,31 +530,65 @@ write_flag_file(Path, Value) ->
     file:write_file(Path, io_lib:format("{\"flagValues\": {\"flag\": ~p}}", [Value])).
 
 %% The event supervisor of an instance exits more often than the instance
-%% supervisor allows. The instance supervisor exits, and ldclient_sup starts
-%% the whole instance again.
-instance_supervisor_restart_after_its_intensity_restarts_the_whole_instance(_) ->
+%% supervisor allows. The instance supervisor stops, and ldclient_sup does
+%% not start it again. The application and the other instances continue. The
+%% tag keeps its settings until a stop: initialized/1 returns false, an
+%% evaluation returns the default value, and a start returns `restarting'.
+%% A stop frees the tag, and a new start works.
+instance_at_its_restart_limit_stays_down_until_a_stop(_) ->
     Tag = intensity_tag,
     TestData = intensity_testdata,
-    ok = ldclient:start_instance("sdk-key", Tag, #{
-        datasource => testdata,
-        testdata_tag => TestData
-    }),
+    Options = #{datasource => testdata, testdata_tag => TestData},
+    ok = ldclient:start_instance("sdk-key", Tag, Options),
     ok = set_flag(TestData, true),
     ok = wait_for_variation(Tag, true),
+    true = ldclient:initialized(Tag),
+    Sup = whereis(ldclient_sup),
+    DefaultSup = whereis(sup_name(default)),
+    ok = stop_at_restart_limit(Tag),
+    Sup = whereis(ldclient_sup),
+    DefaultSup = whereis(sup_name(default)),
+    true = lists:keymember(ldclient, 1, application:which_applications()),
+    [default, Tag] = lists:sort(ldclient_config:get_registered_tags()),
+    false = ldclient:initialized(Tag),
+    false = ldclient:is_offline(Tag),
+    default_value = variation(Tag),
+    {null, default_value, {error, client_not_ready}} =
+        ldclient:variation_detail(<<"flag">>, ldclient_context:new(<<"user">>), default_value, Tag),
+    {error, already_started, restarting} = ldclient:start_instance("other-sdk-key", Tag, Options),
+    "sdk-key" = ldclient_config:get_value(Tag, sdk_key),
+    ok = ldclient:stop_instance(Tag),
+    ok = assert_free(Tag),
+    ok = ldclient:start_instance("sdk-key", Tag, Options),
+    ok = set_flag(TestData, true),
+    ok = wait_for_variation(Tag, true),
+    true = ldclient:initialized(Tag),
+    ok = ldclient:stop_instance(Tag),
+    ok = assert_free(Tag).
+
+%% stop_all_instances stops an instance that stopped at its restart limit,
+%% and the instances that run.
+stop_all_stops_an_instance_at_its_restart_limit(_) ->
+    Tag = stop_all_intensity_tag,
+    ok = ldclient:start_instance("sdk-key", Tag, #{datasource => testdata, testdata_tag => stop_all_testdata}),
+    ok = stop_at_restart_limit(Tag),
+    ok = ldclient:stop_all_instances(),
+    ok = assert_free(Tag),
+    ok = assert_free(default),
+    true = lists:keymember(ldclient, 1, application:which_applications()).
+
+%% Make the instance supervisor of a tag exceed its restart intensity, and
+%% wait until it stops. ldclient_sup keeps the child without a process.
+stop_at_restart_limit(Tag) ->
     OldPid = whereis(sup_name(Tag)),
     Ref = erlang:monitor(process, OldPid),
     ok = exceed_intensity(Tag, Ref, 20),
     receive {'DOWN', Ref, process, OldPid, shutdown} -> ok after 5000 -> ct:fail("No exit") end,
-    _ = wait_until_restarted(Tag, OldPid),
-    [ldclient_storage_ets_sup, ldclient_update_sup, ldclient_event_sup] = lists:reverse(running_children(Tag)),
-    %% The test data server forgets its flags when its last instance stops.
-    %% The stop of the old update processor did that.
-    ok = set_flag(TestData, true),
-    ok = wait_for_variation(Tag, true),
-    ok = set_flag(TestData, false),
-    ok = wait_for_variation(Tag, false),
-    ok = ldclient:stop_instance(Tag),
-    ok = assert_free(Tag).
+    Id = sup_name(Tag),
+    [{Id, undefined, supervisor, _}] =
+        [Child || {ChildId, _, _, _} = Child <- supervisor:which_children(ldclient_sup), ChildId =:= Id],
+    undefined = whereis(Id),
+    ok.
 
 %% Each round kills the event server twice. The event supervisor allows one
 %% restart, so it exits, and the instance supervisor starts it again.
@@ -631,3 +667,34 @@ store_name_of_another_instance_fails_the_start_at_once(_) ->
     ok = assert_free(second_named_tag),
     true = is_pid(whereis(sup_name(first_named_tag))),
     ok = ldclient:stop_instance(first_named_tag).
+
+%% An application stop stops the supervision tree first, and then calls
+%% ldclient_app:stop/1. At that time the settings of the tags still exist.
+%% Then the process that owns the settings and state tables exits, and the
+%% tables go with it. A new start of the application has no tags.
+application_stop_removes_the_settings_and_the_states(_) ->
+    Self = self(),
+    ok = ldclient:start_instance("sdk-key", app_stop_tag, instance_options(#{})),
+    Owner = ets:info(ldclient_instance_settings, owner),
+    Owner = ets:info(ldclient_update_processor_initialization, owner),
+    Ref = erlang:monitor(process, Owner),
+    ok = meck:new(ldclient_app, [passthrough]),
+    try
+        ok = meck:expect(ldclient_app, stop, fun(State) ->
+            Self ! {app_stop, whereis(ldclient_sup), ets:lookup(ldclient_instance_settings, app_stop_tag)},
+            meck:passthrough([State])
+        end),
+        ok = application:stop(ldclient)
+    after
+        meck:unload(ldclient_app)
+    end,
+    receive
+        {app_stop, undefined, [{app_stop_tag, _}]} -> ok
+    after 5000 ->
+        ct:fail("ldclient_app:stop/1 did not run after the supervision tree stopped")
+    end,
+    receive {'DOWN', Ref, process, Owner, _} -> ok after 5000 -> ct:fail("The owner did not exit") end,
+    undefined = ets:info(ldclient_instance_settings),
+    undefined = ets:info(ldclient_update_processor_initialization),
+    {ok, _} = application:ensure_all_started(ldclient),
+    [] = ldclient_config:get_registered_tags().

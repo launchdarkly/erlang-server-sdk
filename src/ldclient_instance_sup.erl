@@ -20,9 +20,18 @@
 %% often, the update supervisor stops with reason `shutdown', and this
 %% supervisor does not start it again. The store and the event processes
 %% continue, and the instance does not get flag updates. Without this rule,
-%% an update processor that always fails restarts the whole instance, and
-%% then `ldclient_sup' stops the application. A stop and a start of the
-%% instance starts the update processor again.
+%% an update processor that always fails restarts the whole instance until
+%% this supervisor stops too. A stop and a start of the instance starts the
+%% update processor again.
+%%
+%% This supervisor is a `transient' child of `ldclient_sup'. If its children
+%% exit more often than it allows, it stops with reason `shutdown', and
+%% `ldclient_sup' does not start it again. The application and the other
+%% instances continue. The tag keeps its settings and its child in
+%% `ldclient_sup' until a stop of the instance. Without this rule, a store or
+%% event fault that persists restarts the instance until `ldclient_sup' stops
+%% the application. If this supervisor exits for another reason, for example
+%% a kill, `ldclient_sup' starts it again.
 %% @private
 %% @end
 %%-------------------------------------------------------------------
@@ -54,7 +63,9 @@ child_spec(Tag) ->
     #{
         id => name(Tag),
         start => {?MODULE, start_link, [Tag]},
-        restart => permanent,
+        %% At its restart limit, this supervisor exits with reason
+        %% `shutdown'. Then ldclient_sup does not start it again.
+        restart => transient,
         %% Each child has its own shutdown time. The supervisor waits for all
         %% of them, so each child can clean up in its terminate callback.
         shutdown => infinity,

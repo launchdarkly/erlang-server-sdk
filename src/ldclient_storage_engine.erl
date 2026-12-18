@@ -25,8 +25,9 @@
 %% The strategy of the instance supervisor is `rest_for_one'. When a child of
 %% the storage engine exits, the supervisor restarts it, and then the children
 %% after it. The update processor restarts too, so it loads all data into the
-%% new store. If the children exit more than 10 times in 60 seconds, the whole
-%% instance restarts.
+%% new store. If the children exit more than 10 times in 60 seconds, the
+%% whole instance stops, and the SDK does not start it again. A stop and a
+%% start of the instance start it again.
 %%
 %% Rules for the children:
 %%
