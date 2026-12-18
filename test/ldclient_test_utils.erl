@@ -5,6 +5,10 @@
 -export([get_simple_flag_patch_old/0]).
 -export([get_simple_flag_delete/0]).
 -export([get_flag_with_extra_property/0]).
+-export([removed_attribute_warnings/1]).
+
+%% Logger handler callback
+-export([log/2]).
 
 get_simple_flag() ->
     {
@@ -202,3 +206,36 @@ get_flag_with_extra_property() ->
             <<"version">> => 5
         }
     }.
+
+%% Logger handler callback. It sends each warning from error_logger to the test process.
+log(#{msg := {report, #{label := {error_logger, warning_msg}, format := Format, args := Args}}},
+    #{config := #{test_pid := TestPid}}) ->
+    TestPid ! {warning, Format, Args};
+log(_LogEvent, _HandlerConfig) ->
+    ok.
+
+%% Run Fun. Return its result and each warning about removed attributes as {RemovedNames, Text}.
+%% Logger calls the handler in the process that logs. When another process logs, Fun must wait until
+%% that process sends its result, for example the events of a flush.
+removed_attribute_warnings(Fun) ->
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => #{test_pid => self()}}),
+    Result = try
+        Fun()
+    after
+        ok = logger:remove_handler(?MODULE)
+    end,
+    {Result, collect_removed_attribute_warnings([])}.
+
+collect_removed_attribute_warnings(Acc) ->
+    receive
+        {warning, Format, Args} ->
+            Text = lists:flatten(io_lib:format(Format, Args)),
+            case string:find(Text, "leave out context attributes") of
+                nomatch -> collect_removed_attribute_warnings(Acc);
+                _ ->
+                    [Removed] = Args,
+                    collect_removed_attribute_warnings([{Removed, Text} | Acc])
+            end
+    after 0 ->
+        lists:reverse(Acc)
+    end.
