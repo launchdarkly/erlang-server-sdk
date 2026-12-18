@@ -12,6 +12,7 @@
 %% Tests
 -export([
     info_logs_are_filtered_at_the_default_level/1,
+    reserved_attribute_warning_names_the_attributes/1,
     application_level_enables_info_logs/1,
     application_level_filters_warnings/1,
     module_level_applies_to_one_module/1,
@@ -54,6 +55,7 @@
 all() ->
     [
         info_logs_are_filtered_at_the_default_level,
+        reserved_attribute_warning_names_the_attributes,
         application_level_enables_info_logs,
         application_level_filters_warnings,
         module_level_applies_to_one_module,
@@ -114,6 +116,50 @@ application_level_enables_info_logs(_) ->
     true = length(InfoEvents) > 0,
     %% Each event names the SDK module that logged it.
     true = lists:all(fun({info, Module, _}) -> is_sdk_module(Module) end, InfoEvents).
+
+%% For a context that uses reserved names in its attributes map, each call logs one warning. The warning
+%% gives the reserved names for each kind.
+reserved_attribute_warning_names_the_attributes(_) ->
+    start_instance(),
+    {ok, Flag} = ldclient_testdata:flag(<<"known-flag">>),
+    ok = ldclient_testdata:update(Flag),
+    Single = #{kind => <<"user">>, key => <<"user-key">>, attributes => #{<<"key">> => <<"other-key">>}},
+    Multi = #{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>, attributes => #{name => <<"Sandy">>, <<"email">> => <<"e">>}},
+        <<"org">> => #{key => <<"org-key">>, attributes => #{<<"kind">> => <<"x">>, <<"_meta">> => #{}}}
+    },
+    SingleDescription = <<"the attributes map of the \"user\" context uses reserved names: key">>,
+    MultiDescription = <<"in the multi-context, the attributes map of the \"org\" context uses reserved names: "
+        "kind, _meta; the attributes map of the \"user\" context uses reserved names: name">>,
+    Options = #{with_reasons => true, client_side_only => false},
+    _ = collect_sdk_events(),
+    lists:foreach(fun({Context, Description}) ->
+        lists:foreach(fun({Call, Warning}) ->
+            _ = Call(Context),
+            {[Warning], Description} =
+                {[{Module, Format, Args} || {warning, Module, {Format, Args}} <- collect_sdk_events()], Description}
+        end, [
+            {fun(C) -> ldclient:variation(<<"known-flag">>, C, false) end,
+                {ldclient_eval, ?INVALID_CONTEXT_EVALUATION_WARNING, [<<"known-flag">>, Description]}},
+            {fun(C) -> ldclient:variation_detail(<<"missing-flag">>, C, false) end,
+                {ldclient_eval, ?INVALID_CONTEXT_EVALUATION_WARNING, [<<"missing-flag">>, Description]}},
+            {fun(C) -> ldclient:all_flags_state(C) end,
+                {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_VALUES_WARNING, [Description]}},
+            {fun(C) -> ldclient:all_flags_state(C, Options, default) end,
+                {ldclient_eval, ?INVALID_CONTEXT_ALL_FLAGS_STATE_WARNING, [Description]}},
+            {fun(C) -> ldclient:identify(C) end,
+                {ldclient, ?INVALID_CONTEXT_WARNING, [identify, Description]}},
+            {fun(C) -> ldclient:track(<<"event-key">>, C, #{}) end,
+                {ldclient, ?INVALID_CONTEXT_WARNING, [track, Description]}},
+            {fun(C) -> ldclient:track_metric(<<"event-key">>, C, #{}, 1) end,
+                {ldclient, ?INVALID_CONTEXT_WARNING, [track_metric, Description]}}
+        ])
+    end, [{Single, SingleDescription}, {Multi, MultiDescription}]),
+    %% A valid context with a nested object that uses these names logs no warning.
+    Nested = #{kind => <<"user">>, key => <<"user-key">>, attributes => #{<<"address">> => #{<<"key">> => <<"a">>}}},
+    true = ldclient:variation(<<"known-flag">>, Nested, false),
+    [] = [Event || {warning, _, _} = Event <- collect_sdk_events()].
 
 application_level_filters_warnings(_) ->
     start_instance(),

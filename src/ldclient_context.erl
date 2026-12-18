@@ -48,8 +48,24 @@
 %% The leaf nodes of these values are what are ultimately used when evaluating flags which are dependent on attributes.
 
 -type attribute_key() :: binary() | key | kind | anonymous | private_attributes | name.
-%% Attribute keys must be binary() strings. They should not be empty, and they must not be `<<"_meta">>'.
+%% The name of an attribute. Names should be binary() strings, and they should not be empty.
+%%
+%% {@link set/3} and {@link set/4} also accept the atoms. The atoms, and the binaries with the same names,
+%% set the top-level context field with that name. Other names set an entry in the attributes map.
+%% The attributes map itself must use binary keys, see {@link attributes()}.
 -type attribute_map() :: #{attribute_key() => attribute_value()}.
+
+-type attributes() :: #{binary() => attribute_value()}.
+%% The attributes map of a context. Keys must be binary() strings, and they should not be empty.
+%%
+%% These names are reserved: `<<"key">>', `<<"kind">>', `<<"anonymous">>', `<<"name">>',
+%% `<<"private_attributes">>' and `<<"_meta">>'. They are the names of context fields. A context with one
+%% of these names in its attributes map, as a binary or as an atom, is not valid. Put key, kind, anonymous,
+%% name and private_attributes at the top level of the context, or set them with {@link set/3}.
+%% {@link new_from_map/1} drops these names from the attributes map.
+%%
+%% The names are reserved only at the top level of the attributes map. A nested object can use them:
+%% `#{<<"address">> => #{<<"key">> => <<"address-key">>}}' is valid.
 
 -type kind_value() :: binary().
 %% May only contain ASCII letters, numbers, ., _ or -.
@@ -65,7 +81,7 @@
     kind := kind_value(),
     private_attributes => [binary()],
     anonymous => boolean(),
-    attributes => attribute_map()}.
+    attributes => attributes()}.
 %% A context which represents a single kind.
 %%
 %% For a single kind context the 'kind' may not be `<<"multi">>'.
@@ -85,10 +101,10 @@
 
 -type context_part() :: #{
     key := key(),
-    name := binary(),
+    name => binary(),
     private_attributes => [binary()],
     anonymous => boolean(),
-    attributes => attribute_map()}.
+    attributes => attributes()}.
 %% The content of a multi context. Should be the same as a {@link single_context/0} aside from missing 'kind'.
 %% A multi context is keyed by the 'kind'.
 
@@ -135,6 +151,7 @@
     context/0,
     attribute_value/0,
     attribute_key/0,
+    attributes/0,
     kind_value/0,
     key/0
 ]).
@@ -216,6 +233,30 @@ new_multi_from(Contexts) ->
 %% The same key should not be provided in the map as both an atom and a binary. For instance:
 %% ```
 %% #{key => <<"the-key">>, <<"key">> => <<"the-key">>}
+%% '''
+%%
+%% Put the context fields at the top level of the map. The function drops the reserved names, see
+%% {@link attributes()}, from the top level of the attributes map. It does this for a single kind context and for
+%% each context of a multi context. The top-level fields keep their values. Nested maps keep the reserved names.
+%% ```
+%% ldclient_context:new_from_map(#{
+%%     key => <<"my-key">>,
+%%     kind => <<"user">>,
+%%     attributes => #{
+%%         <<"key">> => <<"other-key">>,
+%%         name => <<"other-name">>,
+%%         <<"email">> => <<"my-email">>
+%%     }
+%% }).
+%% Produces the context
+%% #{
+%%     key := <<"my-key">>,
+%%     kind := <<"user">>,
+%%     attributes := #{
+%%         <<"email">> := <<"my-email">>
+%%     }
+%% }.
+%% The context has no name, because the map has no name at the top level.
 %% '''
 %%
 %% Create a context of the user kind:
@@ -310,10 +351,14 @@ new_from_map(MapContext) ->
 %%
 %% This method cannot be used to set attributes in nested maps.
 %%
-%% Any built-in attributes private_attributes, anonymous, key, kind, will be set at the top level of the context.
+%% Any built-in attributes private_attributes, anonymous, key, kind, name, will be set at the top level of the context.
+%% This is the same for the atom and the binary form of the name.
 %% Any attributes that are not built-ins will be set in an 'attributes' map.
 %%
 %% Attempting to set 'attributes' will result in an attribute named `<<"attributes">>'.
+%%
+%% Do not set `<<"_meta">>'. It is a reserved name, see {@link attributes()}. This function puts it in the
+%% attributes map, and the context is then not valid.
 %% @end
 -spec set(AttributeKey :: attribute_key(), AttributeValue :: attribute_value(), Context :: single_context()) ->
     single_context().
@@ -480,7 +525,11 @@ get_kinds(#{kind := Kind}) -> [Kind].
 %%     as no name. Other values, such as other atoms, numbers, lists and maps, make the context invalid. A
 %%     charlist is a list.
 %%
-%% 4.) All parts of a multi context meet #1, #2 and #3.
+%% 4.) No reserved names in the attributes map. The reserved names are key, kind, anonymous, name,
+%%     private_attributes and _meta, as binaries or as atoms. See {@link attributes()}. Only the top level of
+%%     the attributes map is checked, so a nested object can use these names.
+%%
+%% 5.) All parts of a multi context meet #1, #2, #3 and #4.
 %%
 %% Other aspects of the context may be invalid, and evaluation will proceed, but those invalid
 %% parts will not impact the evaluation. For example an attribute with an atom() key will not successfully targeted
@@ -497,15 +546,27 @@ is_valid(Context) ->
 %% @doc Verify a context, and describe why it is not valid.
 %%
 %% The rules are those of {@link is_valid/1}. For an invalid context, the result describes the first problem
-%% that the check finds. The description does not contain the key or the attribute values of the context, so
-%% the SDK can put it in a log. The term can be of any type. A term that is not a map is not valid.
+%% that the check finds. The check verifies the kind, the key and the name of each context, in that order.
+%% Then it verifies the attributes maps. If the attributes maps use reserved names, then the description gives
+%% all of them for each kind. The description does not contain the key, the name or the attribute values of the
+%% context, so the SDK can put it in a log. The term can be of any type. A term that is not a map is not valid.
 %% @private
 %% @end
 -spec validate(Context :: term()) -> ok | {error, Description :: binary()}.
 validate(#{kind := <<"multi">>} = Context) ->
-    validate_parts(filter_kinds(maps:keys(Context)), Context);
+    Kinds = filter_kinds(maps:keys(Context)),
+    case validate_parts(Kinds, Context) of
+        ok ->
+            Parts = [{Kind, maps:get(Kind, Context)} || Kind <- Kinds],
+            validate_attribute_names(<<"in the multi-context, ">>, Parts);
+        Error ->
+            Error
+    end;
 validate(#{kind := Kind} = Context) ->
-    validate_fields(Kind, Context);
+    case validate_fields(Kind, Context) of
+        ok -> validate_attribute_names(<<>>, [{Kind, Context}]);
+        Error -> Error
+    end;
 validate(Context) when is_map(Context) ->
     {error, <<"the context has no kind">>};
 validate(_Context) ->
@@ -682,7 +743,14 @@ format_context_part(ContextPart) ->
             _ -> Acc#{ProcessedKey => Value}
         end
                            end, #{}, ContextPart),
-    maps:fold(fun set/3, NewContext, Attributes).
+    %% Drop the reserved names. Otherwise set/3 sets a top-level field with the value, or it puts _meta in the
+    %% attributes map.
+    maps:fold(fun set/3, NewContext, without_reserved_names(Attributes)).
+
+%% Remove the reserved names, as binaries and as atoms, from the top level of an attributes map.
+-spec without_reserved_names(Attributes :: map()) -> map().
+without_reserved_names(Attributes) ->
+    maps:without([Key || {Name, Atom} <- reserved_attribute_names(), Key <- [Name, Atom]], Attributes).
 
 %% Recursively convert keys in maps to binary.
 -spec binary_keys(MaybeMap :: term()) -> term().
@@ -748,6 +816,43 @@ validate_name(_Kind, #{name := Name}) when is_binary(Name) -> ok;
 validate_name(_Kind, #{name := Name}) when Name =:= null; Name =:= nil; Name =:= undefined -> ok;
 validate_name(Kind, #{name := _Name}) -> {error, <<"the name of the \"", Kind/binary, "\" context is not a string">>};
 validate_name(_Kind, _Context) -> ok.
+
+%% Verify that the attributes maps of the contexts do not use reserved names. The description gives the
+%% reserved names for each kind. This check runs after the kind, the key and the name of each context are
+%% verified, so each kind is a valid binary.
+-spec validate_attribute_names(Prefix :: binary(), Parts :: [{kind_value(), map()}]) -> ok | {error, binary()}.
+validate_attribute_names(Prefix, Parts) ->
+    case [{Kind, Names} || {Kind, Part} <- Parts, Names <- [reserved_names(Part)], Names =/= []] of
+        [] ->
+            ok;
+        Reserved ->
+            Descriptions = [describe_reserved_names(Kind, Names) || {Kind, Names} <- lists:sort(Reserved)],
+            {error, iolist_to_binary([Prefix, lists:join(<<"; ">>, Descriptions)])}
+    end.
+
+-spec describe_reserved_names(Kind :: kind_value(), Names :: [binary()]) -> iolist().
+describe_reserved_names(Kind, Names) ->
+    [<<"the attributes map of the \"">>, Kind, <<"\" context uses reserved names: ">>, lists:join(<<", ">>, Names)].
+
+%% Get the reserved names that the attributes map of a context uses.
+-spec reserved_names(ContextPart :: map()) -> [binary()].
+reserved_names(#{attributes := Attributes} = _ContextPart) when is_map(Attributes) ->
+    [Name || {Name, Atom} <- reserved_attribute_names(),
+        maps:is_key(Name, Attributes) orelse maps:is_key(Atom, Attributes)];
+reserved_names(_ContextPart) -> [].
+
+%% The names of context fields, as binaries and as atoms. The attributes map must not use either form.
+%% Event output converts atom keys to binaries, so both forms would replace the context field in events.
+-spec reserved_attribute_names() -> [{binary(), atom()}].
+reserved_attribute_names() ->
+    [
+        {<<"key">>, key},
+        {<<"kind">>, kind},
+        {<<"anonymous">>, anonymous},
+        {<<"name">>, name},
+        {<<"private_attributes">>, private_attributes},
+        {<<"_meta">>, '_meta'}
+    ].
 
 %% Encode a key for use in a canonical key.
 -spec encode_key(Key :: binary()) -> binary().

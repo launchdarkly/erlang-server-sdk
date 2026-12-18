@@ -39,6 +39,17 @@
     nil_and_undefined_names_are_treated_as_no_name/1,
     nil_and_undefined_names_get_null/1,
     invalid_contexts_are_described/1,
+    reserved_attribute_names_are_not_valid_in_single_context/1,
+    reserved_attribute_names_are_not_valid_in_multi_context_part/1,
+    reserved_attribute_names_are_described/1,
+    name_is_verified_before_reserved_attribute_names/1,
+    reserved_names_in_nested_attributes_are_valid/1,
+    set_puts_reserved_names_in_context_fields/1,
+    set_with_meta_makes_the_context_invalid/1,
+    new_from_map_drops_reserved_names_in_single_context/1,
+    new_from_map_drops_reserved_names_in_multi_context_part/1,
+    new_from_map_drops_reserved_names_without_top_level_fields/1,
+    new_from_map_keeps_reserved_names_in_nested_attributes/1,
     can_set_private_attributes/1,
     can_get_built_in_attributes/1,
     can_encode_context_key/1,
@@ -86,6 +97,17 @@ all() ->
         nil_and_undefined_names_are_treated_as_no_name,
         nil_and_undefined_names_get_null,
         invalid_contexts_are_described,
+        reserved_attribute_names_are_not_valid_in_single_context,
+        reserved_attribute_names_are_not_valid_in_multi_context_part,
+        reserved_attribute_names_are_described,
+        name_is_verified_before_reserved_attribute_names,
+        reserved_names_in_nested_attributes_are_valid,
+        set_puts_reserved_names_in_context_fields,
+        set_with_meta_makes_the_context_invalid,
+        new_from_map_drops_reserved_names_in_single_context,
+        new_from_map_drops_reserved_names_in_multi_context_part,
+        new_from_map_drops_reserved_names_without_top_level_fields,
+        new_from_map_keeps_reserved_names_in_nested_attributes,
         can_set_private_attributes,
         can_get_built_in_attributes,
         can_encode_context_key,
@@ -114,6 +136,28 @@ end_per_testcase(_, _Config) ->
 %%====================================================================
 %% Helpers
 %%====================================================================
+
+%% The names of context fields. The attributes map must not use them.
+reserved_binary_names() ->
+    [<<"key">>, <<"kind">>, <<"anonymous">>, <<"name">>, <<"private_attributes">>, <<"_meta">>].
+
+%% Event output converts atom keys to binaries, so the atom forms are reserved too.
+reserved_names() ->
+    reserved_binary_names() ++ [key, kind, anonymous, name, private_attributes, '_meta'].
+
+name_binary(Name) when is_atom(Name) -> atom_to_binary(Name);
+name_binary(Name) -> Name.
+
+%% A value for a reserved name in an attributes map. Each value differs from the top-level field in the tests.
+reserved_name_value(Name) ->
+    case name_binary(Name) of
+        <<"key">> -> <<"attribute-key">>;
+        <<"kind">> -> <<"attribute-kind">>;
+        <<"anonymous">> -> true;
+        <<"name">> -> <<"attribute-name">>;
+        <<"private_attributes">> -> [<<"plan">>];
+        <<"_meta">> -> #{<<"privateAttributes">> => [<<"plan">>]}
+    end.
 
 %% Values that are not strings. "Sandy" is a list, the same as an Elixir charlist. The atoms null, nil and
 %% undefined are the same as no name, so they are not in this list.
@@ -610,6 +654,288 @@ invalid_contexts_are_described(_) ->
         {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
         {false, Context} = {ldclient_context:is_valid(Context), Context}
     end, Cases).
+
+reserved_attribute_names_are_not_valid_in_single_context(_) ->
+    lists:foreach(fun(Name) ->
+        Context = #{
+            kind => <<"user">>,
+            key => <<"user-key">>,
+            attributes => #{Name => <<"attribute-value">>, <<"email">> => <<"user@example.com">>}
+        },
+        Description = <<"the attributes map of the \"user\" context uses reserved names: ",
+            (name_binary(Name))/binary>>,
+        {{error, Description}, Name} = {ldclient_context:validate(Context), Name},
+        {false, Name} = {ldclient_context:is_valid(Context), Name}
+    end, reserved_names()).
+
+reserved_attribute_names_are_not_valid_in_multi_context_part(_) ->
+    lists:foreach(fun(Name) ->
+        Context = #{
+            kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{<<"email">> => <<"user@example.com">>}},
+            <<"org">> => #{key => <<"org-key">>, attributes => #{Name => <<"attribute-value">>}}
+        },
+        Description = <<"in the multi-context, the attributes map of the \"org\" context uses reserved names: ",
+            (name_binary(Name))/binary>>,
+        {{error, Description}, Name} = {ldclient_context:validate(Context), Name},
+        {false, Name} = {ldclient_context:is_valid(Context), Name}
+    end, reserved_names()).
+
+%% The description gives the reserved names for each kind. It does not contain the attribute values.
+reserved_attribute_names_are_described(_) ->
+    Cases = [
+        {#{kind => <<"user">>, key => <<"user-key">>,
+            attributes => #{name => <<"Sandy">>, <<"key">> => <<"other-key">>, <<"email">> => <<"e">>}},
+            <<"the attributes map of the \"user\" context uses reserved names: key, name">>},
+        %% The atom and the binary form of one name give that name one time.
+        {#{kind => <<"user">>, key => <<"user-key">>,
+            attributes => #{name => <<"Sandy">>, <<"name">> => <<"Sandy">>}},
+            <<"the attributes map of the \"user\" context uses reserved names: name">>},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{name => <<"Sandy">>}},
+            <<"device">> => #{key => <<"device-key">>, attributes => #{<<"model">> => <<"m">>}},
+            <<"org">> => #{key => <<"org-key">>, attributes => #{'_meta' => #{}, <<"kind">> => <<"x">>}}},
+            <<"in the multi-context, the attributes map of the \"org\" context uses reserved names: kind, _meta; "
+                "the attributes map of the \"user\" context uses reserved names: name">>},
+        %% The kinds and the keys are verified first.
+        {#{kind => <<"user">>, key => <<>>, attributes => #{<<"name">> => <<"Sandy">>}},
+            <<"the context key is empty">>},
+        {#{kind => <<"bad$kind">>, key => <<"user-key">>, attributes => #{<<"name">> => <<"Sandy">>}},
+            <<"the context kind has characters that are not allowed">>},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{<<"name">> => <<"Sandy">>}},
+            <<"org">> => #{key => <<>>}},
+            <<"in the multi-context, the context key is empty">>}
+    ],
+    lists:foreach(fun({Context, Description}) ->
+        {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
+        {false, Context} = {ldclient_context:is_valid(Context), Context}
+    end, Cases).
+
+%% The kind, the key and the name of each context are verified before the attributes maps. For a context with a
+%% name that is not a string and reserved names in its attributes map, the description gives the name problem.
+name_is_verified_before_reserved_attribute_names(_) ->
+    Cases = [
+        {#{kind => <<"user">>, key => <<"user-key">>, name => 123,
+            attributes => #{<<"name">> => <<"Sandy">>, key => <<"other-key">>}},
+            <<"the name of the \"user\" context is not a string">>},
+        {#{kind => <<"user">>, key => <<"user-key">>, name => "Sandy", attributes => #{name => <<"Sandy">>}},
+            <<"the name of the \"user\" context is not a string">>},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>},
+            <<"org">> => #{key => <<"org-key">>, name => 123, attributes => #{<<"_meta">> => #{}}}},
+            <<"in the multi-context, the name of the \"org\" context is not a string">>},
+        %% The reserved names are in the other context. The fields of all the contexts are verified first, so
+        %% the description gives the name problem.
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{<<"name">> => <<"Sandy">>}},
+            <<"org">> => #{key => <<"org-key">>, name => 123}},
+            <<"in the multi-context, the name of the \"org\" context is not a string">>},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, name => 123},
+            <<"org">> => #{key => <<"org-key">>, attributes => #{<<"name">> => <<"Sandy">>}}},
+            <<"in the multi-context, the name of the \"user\" context is not a string">>},
+        %% The SDK treats a null, nil or undefined name as no name, so the attributes map is verified.
+        {#{kind => <<"user">>, key => <<"user-key">>, name => nil, attributes => #{<<"name">> => <<"Sandy">>}},
+            <<"the attributes map of the \"user\" context uses reserved names: name">>},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, name => undefined},
+            <<"org">> => #{key => <<"org-key">>, name => null, attributes => #{name => <<"Sandy">>}}},
+            <<"in the multi-context, the attributes map of the \"org\" context uses reserved names: name">>}
+    ],
+    lists:foreach(fun({Context, Description}) ->
+        {{error, Description}, Context} = {ldclient_context:validate(Context), Context},
+        {false, Context} = {ldclient_context:is_valid(Context), Context}
+    end, Cases).
+
+reserved_names_in_nested_attributes_are_valid(_) ->
+    %% Only the top level of the attributes map holds context attributes.
+    %% A custom object can use any names for its own members.
+    Nested = maps:from_list([{Name, <<"nested-value">>} || Name <- reserved_binary_names()]),
+    Attributes = #{
+        <<"address">> => Nested,
+        <<"history">> => [Nested, #{<<"detail">> => Nested}]
+    },
+    ok = ldclient_context:validate(#{
+        kind => <<"user">>,
+        key => <<"user-key">>,
+        attributes => Attributes
+    }),
+    ok = ldclient_context:validate(#{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>, attributes => Attributes},
+        <<"org">> => #{key => <<"org-key">>, attributes => Attributes}
+    }).
+
+set_puts_reserved_names_in_context_fields(_) ->
+    Single = ldclient_context:set(<<"private_attributes">>, [<<"email">>],
+        ldclient_context:set(<<"anonymous">>, true,
+        ldclient_context:set(<<"name">>, <<"the-name">>,
+        ldclient_context:set(<<"kind">>, <<"org">>,
+        ldclient_context:set(<<"key">>, <<"set-key">>,
+        ldclient_context:set(<<"email">>, <<"org@example.com">>,
+        ldclient_context:new(<<"before-key">>))))))),
+    #{
+        key := <<"set-key">>,
+        kind := <<"org">>,
+        name := <<"the-name">>,
+        anonymous := true,
+        private_attributes := [<<"email">>],
+        attributes := #{<<"email">> := <<"org@example.com">>} = SingleAttributes
+    } = Single,
+    1 = map_size(SingleAttributes),
+    ok = ldclient_context:validate(Single),
+    Multi = ldclient_context:set(<<"org">>, <<"name">>, <<"org-name">>,
+        ldclient_context:set(<<"org">>, <<"key">>, <<"set-org-key">>,
+        ldclient_context:set(<<"org">>, <<"plan">>, <<"gold">>,
+        ldclient_context:new_multi_from([
+            ldclient_context:new(<<"user-key">>),
+            ldclient_context:new(<<"org-key">>, <<"org">>)
+        ])))),
+    #{<<"org">> := #{
+        key := <<"set-org-key">>,
+        name := <<"org-name">>,
+        attributes := #{<<"plan">> := <<"gold">>} = MultiAttributes
+    }} = Multi,
+    1 = map_size(MultiAttributes),
+    ok = ldclient_context:validate(Multi).
+
+%% _meta is not a context field that set/3 and set/4 can set. They put it in the attributes map, so the
+%% context is not valid.
+set_with_meta_makes_the_context_invalid(_) ->
+    Single = ldclient_context:set(<<"_meta">>, #{<<"privateAttributes">> => [<<"email">>]},
+        ldclient_context:new(<<"user-key">>)),
+    #{attributes := #{<<"_meta">> := _}} = Single,
+    {error, <<"the attributes map of the \"user\" context uses reserved names: _meta">>} =
+        ldclient_context:validate(Single),
+    Multi = ldclient_context:set(<<"org">>, <<"_meta">>, #{},
+        ldclient_context:new_multi_from([
+            ldclient_context:new(<<"user-key">>),
+            ldclient_context:new(<<"org-key">>, <<"org">>)
+        ])),
+    {error, <<"in the multi-context, the attributes map of the \"org\" context uses reserved names: _meta">>} =
+        ldclient_context:validate(Multi).
+
+new_from_map_drops_reserved_names_in_single_context(_) ->
+    lists:foreach(fun(Name) ->
+        Map = #{
+            kind => <<"user">>,
+            key => <<"user-key">>,
+            name => <<"user-name">>,
+            anonymous => false,
+            private_attributes => [<<"email">>],
+            attributes => #{Name => reserved_name_value(Name), <<"email">> => <<"user@example.com">>, plan => <<"gold">>}
+        },
+        Expected = #{
+            kind => <<"user">>,
+            key => <<"user-key">>,
+            name => <<"user-name">>,
+            anonymous => false,
+            private_attributes => [<<"email">>],
+            attributes => #{<<"email">> => <<"user@example.com">>, <<"plan">> => <<"gold">>}
+        },
+        Context = ldclient_context:new_from_map(Map),
+        {Expected, Name} = {Context, Name},
+        {ok, Name} = {ldclient_context:validate(Context), Name},
+        %% Without new_from_map/1, the map keeps the name, so it is not a valid context.
+        {{error, _}, Name} = {ldclient_context:validate(Map), Name}
+    end, reserved_names()).
+
+new_from_map_drops_reserved_names_in_multi_context_part(_) ->
+    lists:foreach(fun(Name) ->
+        Map = #{
+            kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{<<"email">> => <<"user@example.com">>}},
+            <<"org">> => #{
+                key => <<"org-key">>,
+                name => <<"org-name">>,
+                anonymous => false,
+                private_attributes => [<<"email">>],
+                attributes => #{Name => reserved_name_value(Name), <<"email">> => <<"org@example.com">>, plan => <<"gold">>}
+            }
+        },
+        Expected = #{
+            kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => #{<<"email">> => <<"user@example.com">>}},
+            <<"org">> => #{
+                key => <<"org-key">>,
+                name => <<"org-name">>,
+                anonymous => false,
+                private_attributes => [<<"email">>],
+                attributes => #{<<"email">> => <<"org@example.com">>, <<"plan">> => <<"gold">>}
+            }
+        },
+        Context = ldclient_context:new_from_map(Map),
+        {Expected, Name} = {Context, Name},
+        {ok, Name} = {ldclient_context:validate(Context), Name},
+        {{error, _}, Name} = {ldclient_context:validate(Map), Name}
+    end, reserved_names()).
+
+%% new_from_map/1 drops the reserved names also when the map has no top-level field with that name.
+%% The result is the context that the map gives without these entries.
+new_from_map_drops_reserved_names_without_top_level_fields(_) ->
+    AllNames = maps:from_list([{Name, reserved_name_value(Name)} || Name <- reserved_names()]),
+    Cases = [
+        {#{kind => <<"user">>, key => <<"user-key">>, attributes => AllNames#{<<"email">> => <<"user@example.com">>}},
+            #{kind => <<"user">>, key => <<"user-key">>, attributes => #{<<"email">> => <<"user@example.com">>}},
+            ok},
+        %% The kind and the attributes map can have binary keys.
+        {#{<<"kind">> => <<"user">>, <<"key">> => <<"user-key">>, <<"attributes">> => AllNames},
+            #{kind => <<"user">>, key => <<"user-key">>},
+            ok},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>, attributes => AllNames},
+            <<"org">> => #{key => <<"org-key">>, attributes => AllNames#{<<"plan">> => <<"gold">>}}},
+            #{kind => <<"multi">>,
+                <<"user">> => #{key => <<"user-key">>},
+                <<"org">> => #{key => <<"org-key">>, attributes => #{<<"plan">> => <<"gold">>}}},
+            ok},
+        {#{kind => <<"user">>, attributes => #{<<"key">> => <<"attribute-key">>}},
+            #{kind => <<"user">>},
+            {error, <<"the context has no key">>}},
+        {#{key => <<"user-key">>, attributes => #{kind => <<"user">>}},
+            #{key => <<"user-key">>},
+            {error, <<"the context has no kind">>}},
+        {#{kind => <<"multi">>,
+            <<"user">> => #{key => <<"user-key">>},
+            <<"org">> => #{attributes => #{key => <<"org-key">>}}},
+            #{kind => <<"multi">>, <<"user">> => #{key => <<"user-key">>}, <<"org">> => #{}},
+            {error, <<"in the multi-context, the context has no key">>}}
+    ],
+    lists:foreach(fun({Map, Expected, Validation}) ->
+        Context = ldclient_context:new_from_map(Map),
+        {Expected, Map} = {Context, Map},
+        {Validation, Map} = {ldclient_context:validate(Context), Map}
+    end, Cases).
+
+new_from_map_keeps_reserved_names_in_nested_attributes(_) ->
+    Address = #{key => <<"address-key">>, <<"kind">> => <<"home">>, name => <<"Home">>, '_meta' => #{}},
+    ExpectedAddress = #{
+        <<"key">> => <<"address-key">>,
+        <<"kind">> => <<"home">>,
+        <<"name">> => <<"Home">>,
+        <<"_meta">> => #{}
+    },
+    Single = ldclient_context:new_from_map(#{
+        kind => <<"user">>,
+        key => <<"user-key">>,
+        attributes => #{address => Address}
+    }),
+    ExpectedSingle = #{kind => <<"user">>, key => <<"user-key">>, attributes => #{<<"address">> => ExpectedAddress}},
+    ExpectedSingle = Single,
+    ok = ldclient_context:validate(Single),
+    Multi = ldclient_context:new_from_map(#{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>},
+        <<"org">> => #{key => <<"org-key">>, attributes => #{address => Address}}
+    }),
+    ExpectedMulti = #{
+        kind => <<"multi">>,
+        <<"user">> => #{key => <<"user-key">>},
+        <<"org">> => #{key => <<"org-key">>, attributes => #{<<"address">> => ExpectedAddress}}
+    },
+    ExpectedMulti = Multi,
+    ok = ldclient_context:validate(Multi).
 
 can_set_private_attributes(_) ->
     #{private_attributes := [<<"attr1">>, <<"attr2">>]} =

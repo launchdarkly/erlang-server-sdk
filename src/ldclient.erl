@@ -348,8 +348,8 @@ track_metric(Key, Context, Data, Metric, Tag) ->
 %% context is not valid, and return ok.
 %%
 %% The context must have a valid kind and a key that is not empty. If it has a name, the name must be a binary.
-%% Each context of a multi context must too. The SDK treats a `null', `nil' or `undefined' name as no name.
-%% See {@link ldclient_context:is_valid/1}.
+%% Its attributes map must not use reserved names. Each context of a multi context must too. The SDK treats a
+%% `null', `nil' or `undefined' name as no name. See {@link ldclient_context:is_valid/1}.
 %% @private
 %% @end
 -spec when_is_valid_context(Function :: atom(), Context :: ldclient_context:context(), Fun :: function()) -> ok.
