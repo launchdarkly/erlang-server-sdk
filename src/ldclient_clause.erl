@@ -294,7 +294,7 @@ check_attribute_result(no_match, Rest, Clause) ->
     FeatureStore :: atom(),
     Tag :: atom(),
     VisitedSegments :: [binary()]
-) -> match | no_match.
+) -> match | no_match | malformed_flag.
 check_segment_keys_match([], _Context, _FeatureStore, _Tag, _VisitedSegments) -> no_match;
 check_segment_keys_match([SegmentKey|Rest], Context, FeatureStore, Tag, VisitedSegments) ->
     case lists:member(SegmentKey, VisitedSegments) of
@@ -303,7 +303,7 @@ check_segment_keys_match([SegmentKey|Rest], Context, FeatureStore, Tag, VisitedS
         %% No cycle, evaluate as normal.
         false ->
             Result = check_segment_key_match(SegmentKey, Context, FeatureStore, Tag, [SegmentKey | VisitedSegments]),
-            check_segment_key_match_result(Result, Rest, Context, FeatureStore, Tag, [SegmentKey | VisitedSegments])
+            check_segment_key_match_result(Result, Rest, Context, FeatureStore, Tag, VisitedSegments)
     end.
 
 -spec check_segment_key_match_result(Result :: match | no_match | malformed_flag,
@@ -326,7 +326,8 @@ check_segments_match([], _Context, _FeatureStore, _Tag, _VisitedSegments) -> no_
 check_segments_match([{_SegmentKey, Segment}|_], Context, FeatureStore, Tag, VisitedSegments) ->
     ldclient_segment:match_context(Segment, Context, FeatureStore, Tag, VisitedSegments).
 
--spec maybe_negate_match(clause(), match | no_match) -> match | no_match.
+-spec maybe_negate_match(clause(), match | no_match | malformed_flag) -> match | no_match | malformed_flag.
+maybe_negate_match(_Clause, malformed_flag) -> malformed_flag;
 maybe_negate_match(#{negate := false}, Match) -> Match;
 maybe_negate_match(#{negate := true}, match) -> no_match;
 maybe_negate_match(#{negate := true}, no_match) -> match.
