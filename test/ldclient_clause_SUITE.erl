@@ -16,6 +16,8 @@
     malformed_flag_for_invalid_reference/1,
     already_visited_segment_results_in_malformed_flag/1,
     supports_nested_segments/1,
+    sibling_segments_sharing_a_reference_are_not_a_cycle/1,
+    negated_segment_cycle_results_in_malformed_flag/1,
     check_operators/1,
     in_compares_numbers_by_value/1,
     segment_rule_in_compares_numbers_by_value/1
@@ -32,6 +34,8 @@ all() ->
         malformed_flag_for_invalid_reference,
         already_visited_segment_results_in_malformed_flag,
         supports_nested_segments,
+        sibling_segments_sharing_a_reference_are_not_a_cycle,
+        negated_segment_cycle_results_in_malformed_flag,
         check_operators,
         in_compares_numbers_by_value,
         segment_rule_in_compares_numbers_by_value
@@ -150,6 +154,54 @@ already_visited_segment_results_in_malformed_flag(_) ->
         op => segmentMatch,
         values => [<<"the-segment">>],
         negate => false,
+        context_kind => <<"user">>
+    },
+    malformed_flag = ldclient_clause:match_context(ClauseWithSegment,
+        ldclient_context:new(<<"user-key">>), null, null, [<<"the-segment">>]).
+
+sibling_segments_sharing_a_reference_are_not_a_cycle(_) ->
+    Beta = ldclient_segment:new(#{
+        <<"key">> => <<"beta">>,
+        <<"included">> => [<<"beta-user">>],
+        <<"rules">> => [],
+        <<"deleted">> => false
+    }),
+    Early = ldclient_segment:new(#{
+        <<"key">> => <<"early">>,
+        <<"rules">> => [#{
+            <<"clauses">> => [#{
+                <<"op">> => <<"segmentMatch">>,
+                <<"values">> => [<<"beta">>]
+            }]
+        }],
+        <<"deleted">> => false
+    }),
+    Storage = #{<<"beta">> => Beta, <<"early">> => Early},
+    meck:new(sibling_store, [non_strict]),
+    meck:expect(sibling_store, get, fun(mock_client, segments, Key) ->
+                                       [{Key, maps:get(Key, Storage)}]
+                                    end),
+    Clause = #{
+        attribute => ldclient_attribute_reference:new(<<"key">>),
+        op => segmentMatch,
+        values => [<<"beta">>, <<"early">>],
+        negate => false,
+        context_kind => <<"user">>
+    },
+    %% "early" references "beta", which was already checked as its sibling.
+    no_match = ldclient_clause:match_context(Clause,
+        ldclient_context:new(<<"other-user">>), sibling_store, mock_client, []),
+    match = ldclient_clause:match_context(Clause#{negate => true},
+        ldclient_context:new(<<"other-user">>), sibling_store, mock_client, []),
+    true = meck:validate(sibling_store),
+    meck:unload(sibling_store).
+
+negated_segment_cycle_results_in_malformed_flag(_) ->
+    ClauseWithSegment = #{
+        attribute => ldclient_attribute_reference:new(<<"key">>),
+        op => segmentMatch,
+        values => [<<"the-segment">>],
+        negate => true,
         context_kind => <<"user">>
     },
     malformed_flag = ldclient_clause:match_context(ClauseWithSegment,
